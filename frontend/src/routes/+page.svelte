@@ -1,5 +1,6 @@
 <script lang="ts">
 	import EditSidebar from '#lib/components/EditSidebar.svelte';
+	import GameView from '#lib/components/game/GameView.svelte';
 	import FairCanvas3D from '#lib/components/FairCanvas3D.svelte';
 	import LayoutSetupModal from '#lib/components/LayoutSetupModal.svelte';
 	import SimulatePanel from '#lib/components/SimulatePanel.svelte';
@@ -7,6 +8,9 @@
 	import { fairStore } from '#lib/stores/fairStore.svelte.js';
 </script>
 
+{#if fairStore.mode === 'game'}
+	<GameView />
+{:else}
 <div class="shell">
 	<TopBar />
 
@@ -30,6 +34,7 @@
 		<LayoutSetupModal />
 	{/if}
 </div>
+{/if}
 
 <style>
 	.shell {

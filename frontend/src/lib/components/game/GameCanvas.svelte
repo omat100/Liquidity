@@ -1,0 +1,724 @@
+<script lang="ts">
+	import { onMount } from 'svelte';
+	import * as THREE from 'three';
+	import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
+	import { ASSETS } from '#lib/data/assetMapping.js';
+	import { GAME_ITEMS, getGameItem, getItemFootprint } from '#lib/data/gameCatalog.js';
+	import { gameStore, GATE_TILE, lineRect, PARK_SIZE_M, TILE_M, type ParkItem } from '#lib/stores/gameStore.svelte.js';
+	import {
+		bakeImages,
+		createItemModel,
+		createSign,
+		getModel,
+		getPathShape,
+		getVisitorPoses,
+		loadModels,
+		type BakedImages,
+		type ItemModel,
+		type PathShape
+	} from './gameModels.js';
+
+	const HALF = PARK_SIZE_M / 2;
+	const MAX_DRAWN = 140;
+	const COATS = ['#e5484d', '#3e8fe0', '#f5a524', '#30a46c', '#8e4ec6', '#e93d82', '#12a594', '#f76b15', '#5b6ee1', '#c9d3e0'];
+
+	let host: HTMLDivElement;
+	let ready = $state(false);
+	let coinPops = $state<Array<{ id: number; x: number; y: number; coins: number }>>([]);
+	let popId = 0;
+
+	let renderer: THREE.WebGLRenderer;
+	let controls: MapControls;
+	let images: BakedImages | null = null;
+	const scene = new THREE.Scene();
+	const camera = new THREE.PerspectiveCamera(32, 1, 1, 500);
+	const itemsGroup = new THREE.Group();
+	const plantsGroup = new THREE.Group();
+	const tilesGroup = new THREE.Group();
+	const ghostGroup = new THREE.Group();
+	const crowdGroup = new THREE.Group();
+	scene.add(itemsGroup, plantsGroup, tilesGroup, ghostGroup, crowdGroup);
+
+	const built = new Map<string, { item: ParkItem; model: ItemModel }>();
+	let grid: THREE.GridHelper;
+	let ring: THREE.Mesh;
+	let tileCursor: THREE.Mesh;
+	const ghostMaterial = new THREE.MeshLambertMaterial({ color: '#4ade80', transparent: true, opacity: 0.62, depthWrite: false });
+	const plateMaterial = new THREE.MeshBasicMaterial({ color: '#4ade80', transparent: true, opacity: 0.45, depthWrite: false });
+
+	let pointer = { x: 0, y: 0, inside: false };
+	let downAt: { x: number; y: number } | null = null;
+	let dragged = false;
+	let painting = false;
+	let lastTile: { x: number; z: number } | null = null;
+	let ghostKey = '';
+
+	const placingDef = $derived(gameStore.placing ? getGameItem(gameStore.placing.key)! : null);
+
+	$effect(() => {
+		const { items, placing } = gameStore;
+		if (ready) rebuildItems(items, placing?.moveId ?? null);
+	});
+	$effect(() => {
+		const { tiles } = gameStore;
+		if (ready) rebuildTiles(tiles);
+	});
+	$effect(() => {
+		const { placing, items, tiles, coins } = gameStore;
+		void items, tiles, coins;
+		if (ready) updateGhost(placing);
+	});
+	$effect(() => {
+		const selected = gameStore.selected;
+		if (!ready) return;
+		ring.visible = !!selected;
+		if (!selected) return;
+		const { widthM, depthM } = getItemFootprint(getGameItem(selected.key)!, selected.size);
+		ring.position.set(selected.x - HALF, 0.05, selected.z - HALF);
+		ring.scale.set(widthM + 0.8, 1, depthM + 0.8);
+	});
+
+	/** Frees what was made for one object. Shared model data stays loaded. */
+	function emptyGroup(group: THREE.Group) {
+		for (const child of group.children) if (child instanceof THREE.InstancedMesh) child.dispose();
+		group.clear();
+	}
+
+	function rebuildItems(items: ParkItem[], movingId: string | null) {
+		const wanted = new Map(items.map((item) => [item.id, item]));
+		for (const [id, entry] of built) {
+			const item = wanted.get(id);
+			if (item && item.key === entry.item.key && item.size === entry.item.size) continue;
+			itemsGroup.remove(entry.model.group);
+			built.delete(id);
+		}
+		const plants = new Map<string, ParkItem[]>();
+		for (const item of items) {
+			const def = getGameItem(item.key)!;
+			if (!def.buildingType) {
+				if (item.id !== movingId) plants.set(item.key, [...(plants.get(item.key) ?? []), item]);
+				continue;
+			}
+			let entry = built.get(item.id);
+			if (!entry) {
+				entry = { item, model: createItemModel(def, item.size) };
+				itemsGroup.add(entry.model.group);
+				built.set(item.id, entry);
+			}
+			entry.item = item;
+			entry.model.group.position.set(item.x - HALF, 0, item.z - HALF);
+			entry.model.group.visible = item.id !== movingId;
+		}
+
+		emptyGroup(plantsGroup);
+		const place = new THREE.Matrix4();
+		const turn = new THREE.Matrix4();
+		for (const [key, list] of plants) {
+			const { group } = createItemModel(getGameItem(key)!, 'small');
+			group.updateMatrixWorld(true);
+			group.traverse((child) => {
+				if (!(child instanceof THREE.Mesh)) return;
+				const mesh = new THREE.InstancedMesh(child.geometry, child.material, list.length);
+				list.forEach((item, i) => {
+					place.makeTranslation(item.x - HALF, 0, item.z - HALF);
+					turn.makeRotationY(item.x * 1.7 + item.z * 2.9);
+					mesh.setMatrixAt(i, place.multiply(turn).multiply(child.matrixWorld));
+				});
+				mesh.castShadow = true;
+				mesh.frustumCulled = false;
+				plantsGroup.add(mesh);
+			});
+		}
+		renderer.shadowMap.needsUpdate = true;
+	}
+
+	const tileMaterials = new Map<PathShape, THREE.Material>();
+	const tilePlane = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+
+	function rebuildTiles(tiles: typeof gameStore.tiles) {
+		emptyGroup(tilesGroup);
+		const shapes = new Map<PathShape, THREE.Matrix4[]>();
+		for (const [tile, kind] of Object.entries(tiles)) {
+			const [cx, cz] = tile.split(',').map(Number);
+			const has = (dx: number, dz: number) => !!tiles[`${cx + dx},${cz + dz}`];
+			const [shape, turn] =
+				kind === 'plaza'
+					? (['plaza', 0] as const)
+					: getPathShape(has(0, -1), has(1, 0), has(0, 1) || tile === GATE_TILE, has(-1, 0));
+			const matrix = new THREE.Matrix4()
+				.makeTranslation((cx + 0.5) * TILE_M - HALF, 0.02, (cz + 0.5) * TILE_M - HALF)
+				.multiply(new THREE.Matrix4().makeRotationY(turn))
+				.multiply(new THREE.Matrix4().makeScale(TILE_M, 1, TILE_M));
+			shapes.set(shape, [...(shapes.get(shape) ?? []), matrix]);
+		}
+		for (const [shape, matrices] of shapes) {
+			const material = tileMaterials.get(shape);
+			if (!material) continue;
+			const mesh = new THREE.InstancedMesh(tilePlane, material, matrices.length);
+			matrices.forEach((matrix, i) => mesh.setMatrixAt(i, matrix));
+			mesh.receiveShadow = true;
+			mesh.frustumCulled = false;
+			tilesGroup.add(mesh);
+		}
+	}
+
+	function groundAt(clientX: number, clientY: number): { x: number; z: number } | null {
+		const rect = host.getBoundingClientRect();
+		const ray = new THREE.Raycaster();
+		ray.setFromCamera(
+			new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1),
+			camera
+		);
+		const hit = ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), new THREE.Vector3());
+		return hit && { x: hit.x + HALF, z: hit.z + HALF };
+	}
+
+	function pickItem(clientX: number, clientY: number): string | null {
+		const rect = host.getBoundingClientRect();
+		const ray = new THREE.Raycaster();
+		ray.setFromCamera(
+			new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1),
+			camera
+		);
+		let best: string | null = null;
+		let nearest = Infinity;
+		for (const item of gameStore.items) {
+			const def = getGameItem(item.key)!;
+			const { widthM, depthM } = getItemFootprint(def, item.size);
+			const height = def.heightM ?? built.get(item.id)?.model.heightM ?? 3;
+			const box = new THREE.Box3(
+				new THREE.Vector3(item.x - HALF - widthM / 2, 0, item.z - HALF - depthM / 2),
+				new THREE.Vector3(item.x - HALF + widthM / 2, height, item.z - HALF + depthM / 2)
+			);
+			const hit = ray.ray.intersectBox(box, new THREE.Vector3());
+			const distance = hit ? hit.distanceTo(camera.position) : Infinity;
+			if (distance < nearest) {
+				nearest = distance;
+				best = item.id;
+			}
+		}
+		return best;
+	}
+
+	function updateGhost(placing = gameStore.placing) {
+		const def = placing ? getGameItem(placing.key)! : null;
+		const at = pointer.inside && def ? groundAt(pointer.x, pointer.y) : null;
+		grid.visible = !!def;
+		tileCursor.visible = !!def?.tile && !!at;
+		ghostGroup.visible = !!def && !def.tile && !!at;
+		if (!def || !placing || !at) return;
+
+		if (def.tile) {
+			const cx = Math.floor(at.x / TILE_M);
+			const cz = Math.floor(at.z / TILE_M);
+			const tile = `${cx},${cz}`;
+			const good = def.tile === 'erase' ? !!gameStore.tiles[tile] && tile !== GATE_TILE : gameStore.canPaint(tile);
+			tileCursor.position.set((cx + 0.5) * TILE_M - HALF, 0.06, (cz + 0.5) * TILE_M - HALF);
+			plateMaterial.color.set(good ? '#4ade80' : '#f87171');
+			return;
+		}
+
+		const key = `${placing.key}/${placing.size}`;
+		if (ghostKey !== key) {
+			ghostKey = key;
+			ghostGroup.clear();
+			const { group } = createItemModel(def, placing.size);
+			group.traverse((child) => {
+				if (!(child instanceof THREE.Mesh)) return;
+				child.material = ghostMaterial;
+				child.castShadow = false;
+			});
+			const plate = (x1: number, z1: number, x2: number, z2: number) => {
+				const mesh = new THREE.Mesh(tilePlane, plateMaterial);
+				mesh.position.set((x1 + x2) / 2, 0.06, (z1 + z2) / 2);
+				mesh.scale.set(x2 - x1, 1, z2 - z1);
+				ghostGroup.add(mesh);
+			};
+			const { widthM, depthM } = getItemFootprint(def, placing.size);
+			plate(-widthM / 2, -depthM / 2, widthM / 2, depthM / 2);
+			const line = lineRect(def, placing.size, 0, 0);
+			if (line) plate(line.x1, line.z1 + 0.1, line.x2, line.z2);
+			ghostGroup.add(group);
+		}
+		const spot = gameStore.snap(placing.key, placing.size, at.x, at.z);
+		ghostGroup.position.set(spot.x - HALF, 0, spot.z - HALF);
+		const good = gameStore.canPlace(placing.key, placing.size, spot.x, spot.z, placing.moveId);
+		ghostMaterial.color.set(good ? '#4ade80' : '#f87171');
+		plateMaterial.color.set(good ? '#4ade80' : '#f87171');
+	}
+
+	/** Paints every tile between the last one and this one, so fast drags leave no holes. */
+	function paintAt(clientX: number, clientY: number) {
+		const at = groundAt(clientX, clientY);
+		if (!at || !placingDef?.tile) return;
+		const from = lastTile ?? at;
+		const steps = Math.max(1, Math.ceil(Math.hypot(at.x - from.x, at.z - from.z) / (TILE_M / 4)));
+		for (let i = 0; i <= steps; i++) {
+			const x = from.x + ((at.x - from.x) * i) / steps;
+			const z = from.z + ((at.z - from.z) * i) / steps;
+			gameStore.paint(`${Math.floor(x / TILE_M)},${Math.floor(z / TILE_M)}`, placingDef.tile);
+		}
+		lastTile = at;
+	}
+
+	function handlePointerDown(e: PointerEvent) {
+		pointer = { x: e.clientX, y: e.clientY, inside: true };
+		if (e.button !== 0) return;
+		downAt = { x: e.clientX, y: e.clientY };
+		dragged = false;
+		if (placingDef?.tile) {
+			painting = true;
+			lastTile = null;
+			controls.enabled = false;
+			paintAt(e.clientX, e.clientY);
+		}
+	}
+
+	function handlePointerMove(e: PointerEvent) {
+		pointer = { x: e.clientX, y: e.clientY, inside: true };
+		if (downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 6) dragged = true;
+		if (painting) paintAt(e.clientX, e.clientY);
+		if (gameStore.placing) updateGhost();
+	}
+
+	function handlePointerUp(e: PointerEvent) {
+		const clicked = downAt && !dragged && e.button === 0;
+		downAt = null;
+		controls.enabled = true;
+		if (painting) {
+			painting = false;
+			return;
+		}
+		if (!clicked || e.target !== renderer.domElement) return;
+		if (gameStore.placing) {
+			const at = groundAt(e.clientX, e.clientY);
+			if (at) gameStore.place(at.x, at.z);
+		} else {
+			gameStore.selectedId = pickItem(e.clientX, e.clientY);
+			gameStore.category = null;
+		}
+	}
+
+	function handleKeyDown(e: KeyboardEvent) {
+		if (e.key !== 'Escape') return;
+		if (gameStore.placing || gameStore.selectedId) gameStore.cancel();
+		else gameStore.category = null;
+	}
+
+	function buildWorld(baked: BakedImages) {
+		scene.background = new THREE.Color('#d5e6f2');
+		scene.fog = new THREE.Fog('#d5e6f2', 120, 230);
+		scene.add(new THREE.HemisphereLight('#eef6ff', '#b9c9de', 1.9));
+		const sun = new THREE.DirectionalLight('#fff4e0', 2.2);
+		sun.position.set(-34, 52, 26);
+		sun.castShadow = true;
+		sun.shadow.mapSize.set(2048, 2048);
+		Object.assign(sun.shadow.camera, { left: -42, right: 42, top: 42, bottom: -42, near: 1, far: 140 });
+		sun.shadow.bias = -0.0006;
+		sun.shadow.normalBias = 0.05;
+		sun.shadow.radius = 5;
+		scene.add(sun);
+
+		const texture = (image: HTMLCanvasElement, repeat = 1) => {
+			const map = new THREE.CanvasTexture(image);
+			map.colorSpace = THREE.SRGBColorSpace;
+			map.anisotropy = 8;
+			if (repeat > 1) map.wrapS = map.wrapT = THREE.RepeatWrapping;
+			map.repeat.set(repeat, repeat);
+			return map;
+		};
+		const ground = new THREE.Mesh(
+			new THREE.PlaneGeometry(420, 420).rotateX(-Math.PI / 2),
+			new THREE.MeshLambertMaterial({ map: texture(baked.snow, 420 / 30) })
+		);
+		ground.receiveShadow = true;
+		scene.add(ground);
+
+		for (const [shape, image] of Object.entries(baked.paths)) {
+			tileMaterials.set(
+				shape as PathShape,
+				new THREE.MeshLambertMaterial({ map: texture(image), transparent: true, depthWrite: false })
+			);
+		}
+
+		grid = new THREE.GridHelper(PARK_SIZE_M, PARK_SIZE_M / 2, '#7fa6c4', '#a9c4d8');
+		grid.position.y = 0.04;
+		grid.material.transparent = true;
+		grid.material.opacity = 0.6;
+		scene.add(grid);
+
+		const plane = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+		ring = new THREE.Mesh(
+			plane,
+			new THREE.MeshBasicMaterial({ color: '#ffd23e', transparent: true, opacity: 0.65, depthWrite: false })
+		);
+		tileCursor = new THREE.Mesh(plane, plateMaterial);
+		tileCursor.scale.set(TILE_M, 1, TILE_M);
+		scene.add(ring, tileCursor);
+
+		// wooden fence with an opening at the gate
+		const wood = new THREE.MeshLambertMaterial({ color: '#8a5f3c' });
+		const snowy = new THREE.MeshLambertMaterial({ color: '#ffffff' });
+		const posts: THREE.Vector3[] = [];
+		for (let i = 0; i <= PARK_SIZE_M; i += 2) {
+			const at = i - HALF;
+			posts.push(new THREE.Vector3(at, 0, -HALF), new THREE.Vector3(-HALF, 0, at), new THREE.Vector3(HALF, 0, at));
+			if (Math.abs(at) > 2.5) posts.push(new THREE.Vector3(at, 0, HALF));
+		}
+		const post = new THREE.InstancedMesh(new THREE.BoxGeometry(0.2, 1.1, 0.2), wood, posts.length);
+		const cap = new THREE.InstancedMesh(new THREE.BoxGeometry(0.28, 0.12, 0.28), snowy, posts.length);
+		posts.forEach((at, i) => {
+			post.setMatrixAt(i, new THREE.Matrix4().makeTranslation(at.x, 0.55, at.z));
+			cap.setMatrixAt(i, new THREE.Matrix4().makeTranslation(at.x, 1.15, at.z));
+		});
+		post.castShadow = true;
+		scene.add(post, cap);
+		const side = HALF - 4;
+		const rails: Array<[number, number, number, number]> = [
+			[0, -HALF, PARK_SIZE_M, 0],
+			[-HALF, 0, 0, PARK_SIZE_M],
+			[HALF, 0, 0, PARK_SIZE_M],
+			[-(4 + side / 2), HALF, side, 0],
+			[4 + side / 2, HALF, side, 0]
+		];
+		for (const [x, z, w, d] of rails) {
+			for (const y of [0.45, 0.85]) {
+				const rail = new THREE.Mesh(new THREE.BoxGeometry(w || 0.08, 0.12, d || 0.08), wood);
+				rail.position.set(x, y, z);
+				rail.castShadow = true;
+				scene.add(rail);
+			}
+		}
+
+		// entrance gate
+		const gate = new THREE.Group();
+		const red = new THREE.MeshLambertMaterial({ color: '#d8403a' });
+		for (const sx of [-3, 3]) {
+			const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.8, 4, 0.8), red);
+			pillar.position.set(sx, 2, 0);
+			const roof = new THREE.Mesh(new THREE.ConeGeometry(0.85, 1, 4), snowy);
+			roof.position.set(sx, 4.5, 0);
+			roof.rotation.y = Math.PI / 4;
+			gate.add(pillar, roof);
+		}
+		const sign = createSign('WINTER PARK', '#d8403a', 6, 1.1);
+		sign.position.y = 3.7;
+		gate.add(sign);
+		gate.position.z = HALF;
+		gate.traverse((child) => (child.castShadow = true));
+		scene.add(gate);
+
+		// path from the gate into the distance
+		const road = baked.paths.straight;
+		if (road) {
+			for (let i = 0; i < 12; i++) {
+				const tile = new THREE.Mesh(tilePlane, tileMaterials.get('straight'));
+				tile.scale.set(TILE_M, 1, TILE_M);
+				tile.rotation.y = Math.PI / 2;
+				tile.position.set(0, 0.02, HALF + (i + 0.5) * TILE_M);
+				scene.add(tile);
+			}
+		}
+
+		// the forest outside, always in the same place
+		let seed = 7;
+		const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+		const treeMaterials = baked.trees.map(
+			({ image }) => new THREE.SpriteMaterial({ map: texture(image), alphaTest: 0.4 })
+		);
+		const spots: Array<[number, number, number]> = [];
+		for (let i = 0; i < 2500 && spots.length < 230 && baked.trees.length; i++) {
+			const x = (random() * 2 - 1) * 95;
+			const z = (random() * 2 - 1) * 95;
+			const out = Math.max(Math.abs(x), Math.abs(z)) - HALF;
+			if (out < 5 || (z > HALF && Math.abs(x) < 8)) continue;
+			if (spots.some(([sx, sz]) => Math.hypot(sx - x, sz - z) < 4)) continue;
+			spots.push([x, z, random()]);
+		}
+		for (const [x, z, pick] of spots) {
+			const kind = pick < 0.5 ? 0 : pick < 0.82 ? 1 : 2;
+			const tree = baked.trees[Math.min(kind, baked.trees.length - 1)];
+			const height = [11, 6, 8][kind] * (0.8 + pick * 0.4);
+			const sprite = new THREE.Sprite(treeMaterials[Math.min(kind, treeMaterials.length - 1)]);
+			sprite.scale.set(height * tree.aspect, height, 1);
+			sprite.center.set(0.5, 0.14);
+			sprite.position.set(x, 0, z);
+			scene.add(sprite);
+		}
+	}
+
+	// ---- visitors ----
+	interface Walker {
+		x: number;
+		z: number;
+		heading: number;
+		step: number;
+		speed: number;
+		coat: THREE.Color;
+		seen: number;
+	}
+	const walkers = new Map<string, Walker>();
+	let poseMeshes: Array<{ body: THREE.InstancedMesh; coat: THREE.InstancedMesh }> = [];
+	let shade: THREE.InstancedMesh;
+	let frame = 0;
+	let nextCoat = 0;
+
+	function buildCrowd() {
+		const poses = getVisitorPoses();
+		const material = new THREE.MeshLambertMaterial({ vertexColors: true });
+		const make = (geometry: THREE.BufferGeometry) => {
+			const mesh = new THREE.InstancedMesh(geometry, material, MAX_DRAWN);
+			mesh.frustumCulled = false;
+			mesh.count = 0;
+			crowdGroup.add(mesh);
+			return mesh;
+		};
+		poseMeshes = poses ? [...poses.walk, poses.idle].map((pose) => ({ body: make(pose.body), coat: make(pose.coat) })) : [];
+		for (const { coat } of poseMeshes) coat.setColorAt(0, new THREE.Color());
+		shade = new THREE.InstancedMesh(
+			new THREE.CircleGeometry(0.36, 12).rotateX(-Math.PI / 2),
+			new THREE.MeshBasicMaterial({ color: '#44586f', transparent: true, opacity: 0.28, depthWrite: false }),
+			MAX_DRAWN
+		);
+		shade.frustumCulled = false;
+		shade.count = 0;
+		crowdGroup.add(shade);
+	}
+
+	const matrix = new THREE.Matrix4();
+	const position = new THREE.Vector3();
+	const rotation = new THREE.Quaternion();
+	const scale = new THREE.Vector3(1.12, 1.12, 1.12);
+	const up = new THREE.Vector3(0, 1, 0);
+
+	function drawCrowd(dt: number) {
+		frame++;
+		for (const { body, coat } of poseMeshes) body.count = coat.count = 0;
+		const idle = poseMeshes.length - 1;
+		const agents = gameStore.agents;
+		const count = Math.min(agents.length, MAX_DRAWN);
+		const blend = 1 - Math.exp(-dt * 14);
+		for (let i = 0; i < count; i++) {
+			const agent = agents[i];
+			const toX = agent.x - HALF;
+			const toZ = agent.z - HALF;
+			let walker = walkers.get(agent.id);
+			if (!walker || Math.hypot(toX - walker.x, toZ - walker.z) > 4) {
+				const coat = walker?.coat ?? new THREE.Color(COATS[nextCoat++ % COATS.length]);
+				walker = { x: toX, z: toZ, heading: Math.PI, step: Math.random(), speed: 0, coat, seen: 0 };
+				walkers.set(agent.id, walker);
+			}
+			const dx = (toX - walker.x) * blend;
+			const dz = (toZ - walker.z) * blend;
+			const moved = Math.hypot(dx, dz);
+			walker.x += dx;
+			walker.z += dz;
+			walker.seen = frame;
+			walker.speed += ((dt > 0 ? moved / dt : 0) - walker.speed) * Math.min(1, dt * 10);
+			const walking = walker.speed > 0.25;
+			if (walking && moved > 1e-4) {
+				const turn = Math.atan2(dx, dz) - walker.heading;
+				walker.heading += Math.atan2(Math.sin(turn), Math.cos(turn)) * Math.min(1, dt * 9);
+				walker.step = (walker.step + moved / 1.45) % 1;
+			}
+			position.set(walker.x, 0, walker.z);
+			shade.setMatrixAt(i, matrix.makeTranslation(walker.x, 0.05, walker.z));
+			if (!poseMeshes.length) continue;
+			const pose = poseMeshes[walking ? Math.floor(walker.step * idle) % idle : idle];
+			matrix.compose(position, rotation.setFromAxisAngle(up, walker.heading), scale);
+			pose.body.setMatrixAt(pose.body.count++, matrix);
+			pose.coat.setMatrixAt(pose.coat.count, matrix);
+			pose.coat.setColorAt(pose.coat.count++, walker.coat);
+		}
+		shade.count = count;
+		shade.instanceMatrix.needsUpdate = true;
+		for (const { body, coat } of poseMeshes) {
+			if (!body.count) continue;
+			body.instanceMatrix.needsUpdate = true;
+			coat.instanceMatrix.needsUpdate = true;
+			coat.instanceColor!.needsUpdate = true;
+		}
+		if (walkers.size > count) {
+			for (const [id, walker] of walkers) if (walker.seen !== frame) walkers.delete(id);
+		}
+	}
+
+	function popCoins(id: string, coins: number) {
+		const entry = built.get(id);
+		if (!entry || document.hidden || coinPops.length > 14) return;
+		const at = new THREE.Vector3(entry.item.x - HALF, Math.min(entry.model.heightM, 5), entry.item.z - HALF).project(camera);
+		const pop = {
+			id: popId++,
+			x: ((at.x + 1) / 2) * host.clientWidth + (Math.random() - 0.5) * 30,
+			y: ((1 - at.y) / 2) * host.clientHeight,
+			coins
+		};
+		coinPops.push(pop);
+		setTimeout(() => (coinPops = coinPops.filter((other) => other.id !== pop.id)), 1300);
+	}
+
+	onMount(() => {
+		let stopped = false;
+		let handle = 0;
+		renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+		renderer.domElement.style.cssText = 'display:block;width:100%;height:100%;visibility:hidden';
+		host.append(renderer.domElement);
+
+		// the camera looks down at an angle, like the parks in tycoon games
+		camera.position.set(44, 56, 62);
+		controls = new MapControls(camera, renderer.domElement);
+		controls.target.set(0, 0, 2);
+		controls.enableDamping = true;
+		controls.dampingFactor = 0.12;
+		controls.minDistance = 18;
+		controls.maxDistance = 115;
+		controls.minPolarAngle = 0.25;
+		controls.maxPolarAngle = 1.18;
+		controls.addEventListener('change', () => {
+			const before = controls.target.clone();
+			controls.target.clamp(new THREE.Vector3(-HALF, 0, -HALF), new THREE.Vector3(HALF, 0, HALF));
+			camera.position.add(controls.target).sub(before);
+		});
+
+		const resize = () => {
+			if (!ready) return;
+			renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+			renderer.setSize(host.clientWidth, host.clientHeight, false);
+			camera.aspect = host.clientWidth / Math.max(1, host.clientHeight);
+			camera.updateProjectionMatrix();
+		};
+		const observer = new ResizeObserver(resize);
+		observer.observe(host);
+
+		const timer = new THREE.Timer();
+		const animate = (now: number) => {
+			handle = requestAnimationFrame(animate);
+			timer.update(now);
+			const dt = Math.min(timer.getDelta(), 0.1);
+			controls.update();
+			if (!gameStore.paused) for (const { model } of built.values()) model.animate?.(timer.getElapsed());
+			drawCrowd(dt);
+			renderer.render(scene, camera);
+		};
+
+		(async () => {
+			const urls = [
+				ASSETS.snowGround.url,
+				...Object.values(ASSETS.paths).map((path) => path.url),
+				ASSETS.humans.shopkeeper.url,
+				...GAME_ITEMS.map((item) => item.url)
+			].filter((url): url is string => !!url);
+			await Promise.all([loadModels([...new Set(urls)]), document.fonts.load('700 40px Fredoka').catch(() => [])]);
+			if (stopped) return;
+			const baked = bakeImages(renderer, GAME_ITEMS);
+			images = baked.images;
+			gameStore.pictures = baked.pictures;
+			renderer.shadowMap.enabled = true;
+			renderer.shadowMap.type = THREE.PCFShadowMap;
+			renderer.shadowMap.autoUpdate = false;
+			buildWorld(images);
+			buildCrowd();
+			ready = true;
+			resize();
+			renderer.domElement.style.visibility = 'visible';
+			gameStore.onEarned = popCoins;
+			handle = requestAnimationFrame(animate);
+		})();
+
+		return () => {
+			stopped = true;
+			gameStore.onEarned = null;
+			cancelAnimationFrame(handle);
+			observer.disconnect();
+			controls.dispose();
+			scene.traverse((child) => {
+				if (child instanceof THREE.InstancedMesh) child.dispose();
+			});
+			renderer.dispose();
+			renderer.forceContextLoss();
+			renderer.domElement.remove();
+		};
+	});
+</script>
+
+<svelte:window onkeydown={handleKeyDown} onpointerup={handlePointerUp} />
+
+<div
+	class="canvas"
+	class:building={!!gameStore.placing}
+	bind:this={host}
+	role="application"
+	aria-label="Your winter park"
+	onpointerdown={handlePointerDown}
+	onpointermove={handlePointerMove}
+	onpointerleave={() => {
+		pointer.inside = false;
+		if (ready) updateGhost();
+	}}
+></div>
+
+{#if !ready}
+	<div class="loading">Getting the snow ready…</div>
+{/if}
+
+{#each coinPops as pop (pop.id)}
+	<div class="pop" style="left:{pop.x}px;top:{pop.y}px">+{pop.coins}</div>
+{/each}
+
+<style>
+	.canvas {
+		position: absolute;
+		inset: 0;
+		touch-action: none;
+		cursor: grab;
+	}
+
+	.canvas:active {
+		cursor: grabbing;
+	}
+
+	.canvas.building {
+		cursor: crosshair;
+	}
+
+	.loading {
+		position: absolute;
+		inset: 0;
+		display: grid;
+		place-items: center;
+		background: #d5e6f2;
+		color: #2c6a7d;
+		font-size: 24px;
+		font-weight: 600;
+	}
+
+	.pop {
+		position: absolute;
+		pointer-events: none;
+		font-size: 20px;
+		font-weight: 700;
+		color: #ffd23e;
+		-webkit-text-stroke: 4px #6b4300;
+		paint-order: stroke fill;
+		animation: rise 1.3s ease-out forwards;
+	}
+
+	@keyframes rise {
+		from {
+			transform: translate(-50%, 0) scale(0.6);
+		}
+		20% {
+			transform: translate(-50%, -14px) scale(1.1);
+		}
+		to {
+			transform: translate(-50%, -60px) scale(1);
+			opacity: 0;
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.pop {
+			animation: none;
+		}
+	}
+</style>

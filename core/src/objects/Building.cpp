@@ -20,6 +20,10 @@ math::Vector2 object::Building::getEntrance() const {
     if(bSize == object::Size::ultraLarge) return getPosition();
     return getSpot(maxLine);
 }
+bool object::Building::isInside(const math::Vector2& position) const {
+    const math::Vector2 offset = position - getPosition();
+    return std::fabs(offset.x) < width / 2.0f + margin && std::fabs(offset.y) < depth / 2.0f + margin;
+}
 bool object::Building::hasSpace() const {
     return bSize == object::Size::ultraLarge || queuePeople.size() < static_cast<size_t>(maxLine);
 }
@@ -44,6 +48,7 @@ void object::Building::update(float dt) {
                 ai::CrowdManager::getInstance().addPerson(std::move(queuePeople.front()));
                 queuePeople.pop_front();
                 serving--;
+                served++;
             }
             return;
         }

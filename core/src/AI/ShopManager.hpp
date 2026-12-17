@@ -24,6 +24,7 @@ namespace ai {
             size_t getTotalShops();
             object::Building* getRandomShop();
             bool contains(const object::Building* building) const;
+            bool isInsideShop(const math::Vector2& position) const;
             bool removeShop(const object::Building* building);
             void update(float dt);
             void clearPeople();

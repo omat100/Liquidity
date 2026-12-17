@@ -238,7 +238,7 @@ export class FairStore {
 
 	setMode(nextMode: EditorMode) {
 		if (nextMode === this.mode) return;
-		if (this.mode === 'edit' && nextMode === 'simulate') {
+		if (nextMode === 'simulate') {
 			// Leaving Edit mode: finalize unassigned walkable floor space as Open Area
 			this.organizeSnapshot = null;
 			this.isOrganizingLayout = false;
@@ -253,13 +253,21 @@ export class FairStore {
 			return;
 		}
 
-		if (this.mode === 'simulate' && nextMode === 'edit') {
+		if (this.mode === 'simulate') {
 			// Returning to Edit mode: remove auto-generated Open Areas so space remains editable
 			this.clearAutoOpenAreas();
-			this.activeEditDialog = 'none';
-			this.editTool = 'select';
-			this.mode = 'edit';
 		}
+		this.activeEditDialog = 'none';
+		this.editTool = 'select';
+		if (nextMode === 'game') {
+			// The game park has its own layout and takes over the simulation
+			this.organizeSnapshot = null;
+			this.isOrganizingLayout = false;
+			this.selectedBuildingId = null;
+			this.selectedZoneId = null;
+			void this.resetSimulation();
+		}
+		this.mode = nextMode;
 	}
 
 	applyAutoOpenAreaFill() {
@@ -559,7 +567,7 @@ export class FairStore {
 	}
 
 	private handleFrame = (frame: SimulationFrame) => {
-		if (this.simState.status !== 'running') return;
+		if (this.mode === 'game' || this.simState.status !== 'running') return;
 		this.simState = { ...this.simState, tick: frame.tick, agents: frame.agents };
 	};
 

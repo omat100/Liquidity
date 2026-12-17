@@ -51,6 +51,9 @@ namespace navigation {
 
         std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> openSet;
 
+        std::vector<std::vector<size_t>> edgesFrom(nodes.size());
+        for (size_t i = 0; i < edges.size(); ++i) edgesFrom[edges[i].from].push_back(i);
+
         gScore[start] = 0.0f;
         openSet.push({heuristic(start, destination), start});
 
@@ -71,8 +74,8 @@ namespace navigation {
                 return path;
             }
 
-            for (const auto& edge : edges) {
-                if (edge.from != current) continue;
+            for (size_t edgeIndex : edgesFrom[current]) {
+                const auto& edge = edges[edgeIndex];
                 size_t neighbor = edge.to;
                 if (visited[neighbor]) continue;
                 float tentativeG = gScore[current] + edge.distance;

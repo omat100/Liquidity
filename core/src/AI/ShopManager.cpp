@@ -31,6 +31,12 @@ namespace ai {
         }
         return false;
     }
+    bool ShopManager::isInsideShop(const math::Vector2& position) const {
+        for (const auto& shop : shops) {
+            if (shop->getSize() != object::Size::ultraLarge && shop->isInside(position)) return true;
+        }
+        return false;
+    }
     bool ShopManager::removeShop(const object::Building* building) {
         for (auto it = shops.begin(); it != shops.end(); ++it) {
             if (it->get() == building) {

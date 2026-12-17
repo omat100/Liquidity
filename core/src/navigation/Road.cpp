@@ -102,6 +102,14 @@ namespace navigation {
         return false;
     }
 
+    // true when the step leads into a block the person is not already in
+    bool Road::isEntering(const math::Vector2& from, const math::Vector2& to, const math::Vector2& goal) const {
+        for (const Block& block : blocks) {
+            if (block.contains(to) && !block.contains(from) && !block.contains(goal)) return true;
+        }
+        return false;
+    }
+
     // blocks around either end are skipped so people can enter and leave them
     bool Road::isClear(const math::Vector2& from, const math::Vector2& to) const {
         const math::Vector2 delta = to - from;

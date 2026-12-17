@@ -36,6 +36,7 @@ namespace object {
             bool isStuck(float dt);
             float getSide() const { return side; }
             bool isSqueezing() const { return squeezing; }
+            std::vector<math::Vector2> getRoute() const { return {waypoints.begin() + waypointIndex, waypoints.end()}; }
             math::Vector2 getGoal() const { return waypoints.empty() ? getPosition() : waypoints.back(); }
             bool isNearGoal() const { return state == State::Moving && math::distance(getPosition(), getGoal()) < 1.0f; }
             bool hasArrived() const { return state == State::Arrived; }

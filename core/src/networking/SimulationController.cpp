@@ -115,7 +115,11 @@ namespace networking {
 
     SimulationController::Response SimulationController::updated(const std::string& event, const std::string& requestId) {
         ++seq;
-        if (event.rfind("building.", 0) == 0 || event.rfind("road.", 0) == 0) rebuildWalkways();
+        if (event.rfind("building.", 0) == 0 || event.rfind("road.", 0) == 0 ||
+            event.rfind("obstacle.", 0) == 0) {
+            rebuildWalkways();
+            ai::CrowdManager::getInstance().reroute(walkways);
+        }
         boost::json::object message;
         message["type"] = "state.updated";
         message["seq"] = seq;
@@ -126,7 +130,7 @@ namespace networking {
     }
 
     void SimulationController::rebuildWalkways() {
-        const float margin = 0.35f;
+        const float margin = object::Building::margin;
         walkways = road;
         for (const auto& pair : buildings) {
             const object::Building* building = pair.first;
@@ -138,6 +142,11 @@ namespace networking {
             const float gap = object::Building::lineGap;
             walkways.addBlock(building->getExit() + math::Vector2{gap - margin, -0.6f},
                               building->getEntrance() + math::Vector2{margin - gap, 0.6f});
+        }
+        for (const auto& obstacle : obstacles) {
+            const math::Vector2 position{obstacle.x, obstacle.y};
+            const math::Vector2 half{obstacle.widthM / 2.0f + margin, obstacle.depthM / 2.0f + margin};
+            walkways.addBlock(position - half, position + half);
         }
         walkways.connectBlocks();
     }
@@ -216,6 +225,7 @@ namespace networking {
             entry["label"] = info.label;
             entry["x"] = info.building->getPosition().x;
             entry["y"] = info.building->getPosition().y;
+            entry["served"] = info.building->getServed();
             buildingArray.push_back(std::move(entry));
         }
         state["buildings"] = std::move(buildingArray);
@@ -246,6 +256,18 @@ namespace networking {
             areaArray.push_back(std::move(entry));
         }
         state["openAreas"] = std::move(areaArray);
+
+        boost::json::array obstacleArray;
+        for (const auto& obstacle : obstacles) {
+            boost::json::object entry;
+            entry["id"] = obstacle.id;
+            entry["x"] = obstacle.x;
+            entry["y"] = obstacle.y;
+            entry["widthM"] = obstacle.widthM;
+            entry["depthM"] = obstacle.depthM;
+            obstacleArray.push_back(std::move(entry));
+        }
+        state["obstacles"] = std::move(obstacleArray);
 
         boost::json::object simulation;
         simulation["status"] = simulationStatus;
@@ -305,7 +327,16 @@ namespace networking {
             }
             message.push_back('}');
         }
-        message += "]}";
+        message += "],\"served\":{";
+        first = true;
+        for (const auto& pair : buildings) {
+            if (!first) message.push_back(',');
+            first = false;
+            appendJsonString(message, pair.second.id);
+            message.push_back(':');
+            appendUInt(message, pair.first->getServed());
+        }
+        message += "}}";
         return message;
     }
 
@@ -484,6 +515,7 @@ namespace networking {
                 if (typeName == "Stall" || typeName == "stall") buildingType = object::BuildingType::Stall;
                 else if (typeName == "HeaterTent" || typeName == "heater_tent") buildingType = object::BuildingType::HeaterTent;
                 else if (typeName == "Stage" || typeName == "stage") buildingType = object::BuildingType::Stage;
+                else if (typeName == "Ride" || typeName == "ride") buildingType = object::BuildingType::Ride;
                 else return error(requestId, "Invalid building type");
 
                 const double x = numberOr(*payload, "x", 0.0);
@@ -515,6 +547,13 @@ namespace networking {
                 object::Building* building = buildingIt->second;
                 BuildingInfo& info = buildings[building];
 
+                // the line can't follow a building that moves or grows
+                if (payload->contains("x") || payload->contains("y") || payload->contains("size") || payload->contains("widthM")) {
+                    building->releaseAll();
+                }
+                building->setFootprint(static_cast<float>(numberOr(*payload, "widthM", building->getWidth())),
+                                       static_cast<float>(numberOr(*payload, "depthM", building->getDepth())));
+
                 math::Vector2 position = building->getPosition();
                 if (payload->contains("x") || payload->contains("y")) {
                     position.x = static_cast<float>(numberOr(*payload, "x", position.x));
@@ -539,6 +578,32 @@ namespace networking {
                 buildings.erase(building);
                 buildingById.erase(buildingIt);
                 return updated("building.remove", requestId);
+            }
+
+            if (type == "obstacle.add") {
+                ObstacleInfo obstacle;
+                obstacle.id = stringOr(*payload, "id");
+                if (obstacle.id.empty()) return error(requestId, "Missing obstacle id");
+                for (const auto& other : obstacles) {
+                    if (other.id == obstacle.id) return error(requestId, "Obstacle id already exists");
+                }
+                obstacle.x = static_cast<float>(numberOr(*payload, "x", 0.0));
+                obstacle.y = static_cast<float>(numberOr(*payload, "y", 0.0));
+                obstacle.widthM = static_cast<float>(numberOr(*payload, "widthM", 0.5));
+                obstacle.depthM = static_cast<float>(numberOr(*payload, "depthM", 0.5));
+                obstacles.push_back(obstacle);
+                return updated("obstacle.add", requestId);
+            }
+
+            if (type == "obstacle.remove") {
+                const std::string id = stringOr(*payload, "id");
+                for (auto it = obstacles.begin(); it != obstacles.end(); ++it) {
+                    if (it->id == id) {
+                        obstacles.erase(it);
+                        return updated("obstacle.remove", requestId);
+                    }
+                }
+                return error(requestId, "Obstacle not found");
             }
 
             if (type == "path.add") {

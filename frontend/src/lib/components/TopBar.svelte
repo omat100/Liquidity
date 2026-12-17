@@ -41,7 +41,7 @@
 		{/if}
 	</div>
 
-	<nav class="mode-switch" aria-label="Editor or Simulate mode">
+	<nav class="mode-switch" aria-label="Editor, Simulate or Game mode">
 		<button
 			type="button"
 			class="mode-btn"
@@ -58,6 +58,7 @@
 		>
 			Simulate
 		</button>
+		<button type="button" class="mode-btn" onclick={() => fairStore.setMode('game')}>Game</button>
 	</nav>
 
 	<div class="actions">

@@ -3,7 +3,7 @@ export type Size = 'small' | 'medium' | 'large' | 'ultraLarge';
 export type BuildingType = 'Stall' | 'HeaterTent' | 'Stage';
 
 export type DistanceUnit = 'm' | 'ft';
-export type EditorMode = 'edit' | 'simulate';
+export type EditorMode = 'edit' | 'simulate' | 'game';
 export type EditTool = 'select' | 'draw_path' | 'draw_open_area';
 
 export interface SizeDimensions {
@@ -114,6 +114,8 @@ export interface BackendAgentFrame {
 	id: string;
 	x: number;
 	z: number;
+	state?: string;
+	buildingId?: string | null;
 }
 
 export interface SimulationTelemetry {

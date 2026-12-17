@@ -44,6 +44,7 @@ namespace navigation {
         size_t connectPoint(math::Vector2 position);
         bool isBlocked(const math::Vector2& position) const;
         bool isBlocked(const math::Vector2& position, const math::Vector2& goal) const;
+        bool isEntering(const math::Vector2& from, const math::Vector2& to, const math::Vector2& goal) const;
         bool isClear(const math::Vector2& from, const math::Vector2& to) const;
         math::Vector2 getNearestFree(const math::Vector2& position) const;
 

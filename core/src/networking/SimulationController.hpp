@@ -44,6 +44,11 @@ namespace networking {
             float x, z, widthM, lengthM;
         };
 
+        struct ObstacleInfo {
+            std::string id;
+            float x, y, widthM, depthM;
+        };
+
         navigation::Road road;
         navigation::Road walkways; // road plus the way around every building
         std::unordered_map<object::Building*, BuildingInfo> buildings;
@@ -51,6 +56,7 @@ namespace networking {
         std::unordered_map<std::string, object::People*> userById;
         std::vector<PathInfo> paths;
         std::vector<OpenAreaInfo> openAreas;
+        std::vector<ObstacleInfo> obstacles;
 
         std::string simulationStatus = "idle";
         std::uint64_t tickCount = 0;

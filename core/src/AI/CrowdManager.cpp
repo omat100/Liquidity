@@ -49,12 +49,12 @@ namespace ai{
             }
 
             const math::Vector2 goal = person->getGoal();
-            if (!road.isBlocked(before) && road.isBlocked(after, goal)) {
+            if (road.isEntering(before, after, goal)) {
                 // slide along the side of the block
                 const math::Vector2 alongX{before.x + std::copysign(length, after.x - before.x), before.y};
                 const math::Vector2 alongY{before.x, before.y + std::copysign(length, after.y - before.y)};
-                if (!road.isBlocked(alongY, goal)) after = alongY;
-                else if (!road.isBlocked(alongX, goal)) after = alongX;
+                if (!road.isEntering(before, alongY, goal)) after = alongY;
+                else if (!road.isEntering(before, alongX, goal)) after = alongX;
                 else after = before;
             }
             person->setPosition(after);
@@ -117,6 +117,26 @@ namespace ai{
             if (people[i]->getTarget() == nullptr) {
                 assignRandomShop(i, road);
             }
+        }
+    }
+    // after the layout changed: new routes for everyone whose way is blocked or whose target moved
+    void CrowdManager::reroute(const navigation::Road& road) {
+        for (size_t i = 0; i < people.size(); ++i) {
+            if (!people[i]) continue;
+            object::People* person = people[i].get();
+            const bool inside = ShopManager::getInstance().isInsideShop(person->getPosition());
+            if (inside) person->setPosition(road.getNearestFree(person->getPosition()));
+
+            object::Building* building = person->getTarget();
+            if (!ShopManager::getInstance().contains(building)) continue;
+
+            bool blocked = inside || math::distance(person->getGoal(), building->getEntrance()) > 0.01f;
+            math::Vector2 position = person->getPosition();
+            for (const auto& waypoint : person->getRoute()) {
+                if (road.isBlocked(waypoint, person->getGoal()) || !road.isClear(position, waypoint)) blocked = true;
+                position = waypoint;
+            }
+            if (blocked) assignShop(i, building, road);
         }
     }
     void CrowdManager::update(float dt, const navigation::Road& road, const std::vector<const object::People*>& others) {

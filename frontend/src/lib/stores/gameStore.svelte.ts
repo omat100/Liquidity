@@ -1,0 +1,503 @@
+import { simulationAdapter, type SimulationFrame } from '#lib/api/simAdapter.js';
+import {
+	getGameItem,
+	getItemFootprint,
+	getItemVisitors,
+	getUpgrade,
+	type GameCategory,
+	type GameItemDef,
+	type GameSize,
+	type TileKind
+} from '#lib/data/gameCatalog.js';
+import type { BackendAgentFrame } from '#lib/types/fair.js';
+import { snapToGrid } from '#lib/utils/units.js';
+
+export const PARK_SIZE_M = 52;
+export const TILE_M = 4;
+export const GATE_TILE = '6,12';
+const START_COINS = 1000;
+const MAX_VISITORS = 120;
+const SAVE_KEY = 'markettwin-park-v1';
+
+export interface ParkItem {
+	id: string;
+	key: string;
+	size: GameSize;
+	x: number;
+	z: number;
+	/** Everything paid for it so far. Selling returns half. */
+	spent: number;
+}
+
+interface ItemStats {
+	served: number;
+	earned: number;
+}
+
+interface SavedPark {
+	items: ParkItem[];
+	tiles: Record<string, TileKind>;
+	stats: Record<string, ItemStats>;
+	coins: number;
+}
+
+interface Rect {
+	x1: number;
+	z1: number;
+	x2: number;
+	z2: number;
+}
+
+export interface Placing {
+	key: string;
+	size: GameSize;
+	/** Set when an existing item is being moved. */
+	moveId: string | null;
+}
+
+const overlaps = (a: Rect, b: Rect) =>
+	a.x1 < b.x2 - 1e-4 && a.x2 > b.x1 + 1e-4 && a.z1 < b.z2 - 1e-4 && a.z2 > b.z1 + 1e-4;
+
+function bodyRect(def: GameItemDef, size: GameSize, x: number, z: number, grow = 0): Rect {
+	const { widthM, depthM } = getItemFootprint(def, size);
+	return {
+		x1: x - widthM / 2 - grow,
+		z1: z - depthM / 2 - grow,
+		x2: x + widthM / 2 + grow,
+		z2: z + depthM / 2 + grow
+	};
+}
+
+/** Room for the visitors' line in front, matching Building::getSpot on the server. */
+export function lineRect(def: GameItemDef, size: GameSize, x: number, z: number): Rect | null {
+	if (!def.buildingType) return null;
+	const front = z + getItemFootprint(def, size).depthM / 2;
+	return { x1: x - 2.6, z1: front, x2: x + 4.4, z2: front + 1.6 };
+}
+
+function tileRect(tile: string): Rect {
+	const [cx, cz] = tile.split(',').map(Number);
+	return { x1: cx * TILE_M, z1: cz * TILE_M, x2: (cx + 1) * TILE_M, z2: (cz + 1) * TILE_M };
+}
+
+const gateRect: Rect = { x1: 23, z1: PARK_SIZE_M - 4, x2: 29, z2: PARK_SIZE_M };
+
+function emptyPark(): SavedPark {
+	return { items: [], tiles: { [GATE_TILE]: 'path' }, stats: {}, coins: START_COINS };
+}
+
+function loadPark(): SavedPark {
+	try {
+		const raw = typeof localStorage === 'undefined' ? null : localStorage.getItem(SAVE_KEY);
+		if (!raw) return emptyPark();
+		const saved = JSON.parse(raw) as SavedPark;
+		if (!Array.isArray(saved.items) || !Number.isFinite(saved.coins)) return emptyPark();
+		return {
+			items: saved.items.filter(
+				(item) => getGameItem(item.key) && Number.isFinite(item.x) && Number.isFinite(item.z)
+			),
+			tiles: { ...saved.tiles, [GATE_TILE]: 'path' },
+			stats: saved.stats ?? {},
+			coins: Math.max(0, saved.coins)
+		};
+	} catch {
+		return emptyPark();
+	}
+}
+
+function toServer(item: ParkItem): { type: 'building' | 'obstacle'; payload: Record<string, unknown> } {
+	const def = getGameItem(item.key)!;
+	const at = { id: item.id, x: item.x, y: item.z };
+	if (!def.buildingType) {
+		return { type: 'obstacle', payload: { ...at, widthM: def.trunkM, depthM: def.trunkM } };
+	}
+	const footprint = getItemFootprint(def, item.size);
+	return {
+		type: 'building',
+		payload: { ...at, ...footprint, buildingType: def.buildingType, size: item.size, label: def.name }
+	};
+}
+
+class GameStore {
+	private readonly saved = loadPark();
+	items = $state.raw<ParkItem[]>(this.saved.items);
+	tiles = $state.raw<Record<string, TileKind>>(this.saved.tiles);
+	stats = $state.raw<Record<string, ItemStats>>(this.saved.stats);
+	coins = $state(this.saved.coins);
+
+	category = $state<GameCategory | null>(null);
+	placing = $state.raw<Placing | null>(null);
+	selectedId = $state<string | null>(null);
+	paused = $state(false);
+	message = $state<string | null>(null);
+	/** Shown until it is fixed, unlike message. */
+	serverProblem = $state<string | null>(null);
+
+	visitors = $state(0);
+	lines = $state.raw<Record<string, number>>({});
+	incomePerMinute = $state(0);
+	/** Pictures of the real models, filled in by the canvas. */
+	pictures = $state.raw<Record<string, string>>({});
+
+	/** Latest positions. Read every frame by the canvas, so not reactive. */
+	agents: BackendAgentFrame[] = [];
+	onEarned: ((id: string, coins: number) => void) | null = null;
+
+	private open = false;
+	private live = false;
+	private connecting = false;
+	private queue: Promise<void> = Promise.resolve();
+	private lastServed: Record<string, number> = {};
+	private earnings: Array<{ at: number; coins: number }> = [];
+	private timers: Array<ReturnType<typeof setInterval>> = [];
+	private messageTimer: ReturnType<typeof setTimeout> | null = null;
+	private nextVisitor = 0;
+	private changed = false;
+
+	selected = $derived(this.items.find((item) => item.id === this.selectedId) ?? null);
+	wantedVisitors = $derived(
+		Math.min(
+			MAX_VISITORS,
+			this.items.reduce((sum, item) => sum + getItemVisitors(getGameItem(item.key)!, item.size), 0)
+		)
+	);
+
+	constructor() {
+		if (typeof window === 'undefined') return;
+		simulationAdapter.subscribe(this.handleFrame, this.handleDisconnect);
+		window.addEventListener('pagehide', () => this.save());
+	}
+
+	enter() {
+		this.open = true;
+		this.connect();
+		this.timers = [
+			setInterval(() => {
+				if (!this.live && !this.connecting) this.connect();
+			}, 4000),
+			setInterval(() => this.updateVisitors(), 350),
+			setInterval(() => {
+				const now = performance.now();
+				this.earnings = this.earnings.filter((entry) => now - entry.at < 60_000);
+				this.incomePerMinute = this.earnings.reduce((sum, entry) => sum + entry.coins, 0);
+				if (this.changed) this.save();
+			}, 1000)
+		];
+	}
+
+	leave() {
+		this.open = false;
+		this.timers.forEach(clearInterval);
+		this.timers = [];
+		this.save();
+		this.cancel();
+		this.category = null;
+		this.paused = false;
+		const wasLive = this.live;
+		this.handleDisconnect();
+		if (wasLive) simulationAdapter.command('simulation.reset').catch(() => {});
+	}
+
+	/** Loads the whole park into the server and lets visitors in. */
+	connect() {
+		this.live = false;
+		this.connecting = true;
+		this.queue = this.queue.then(async () => {
+			try {
+				if (!this.open) return;
+				const sent = this.items;
+				await simulationAdapter.loadPark(sent.map(toServer));
+				if (!this.open) return;
+				this.lastServed = {};
+				this.serverProblem = null;
+				this.live = true;
+				// anything built while the park was loading
+				if (this.items !== sent) this.connect();
+				else if (this.paused) await simulationAdapter.command('simulation.pause');
+			} catch (err) {
+				this.serverProblem =
+					err instanceof Error && err.message === 'old-server'
+						? 'Your C++ server is an older version. Rebuild and restart it to let visitors in.'
+						: 'Visitors can’t come in: the C++ server is not answering.';
+			} finally {
+				this.connecting = false;
+			}
+		});
+	}
+
+	private send(type: string, payload: Record<string, unknown>) {
+		if (!this.live) return;
+		this.queue = this.queue.then(async () => {
+			if (!this.live) return;
+			try {
+				await simulationAdapter.command(type, payload);
+			} catch {
+				// the server and the park no longer match, so start over from the park
+				if (this.open && this.live) this.connect();
+			}
+		});
+	}
+
+	private handleDisconnect = () => {
+		this.live = false;
+		this.agents = [];
+		this.visitors = 0;
+		this.lines = {};
+	};
+
+	private handleFrame = (frame: SimulationFrame) => {
+		if (!this.live) return;
+		this.agents = frame.agents;
+		if (this.visitors !== frame.agents.length) this.visitors = frame.agents.length;
+
+		const lines: Record<string, number> = {};
+		for (const agent of frame.agents) {
+			if (agent.state === 'arrived' && agent.buildingId) {
+				lines[agent.buildingId] = (lines[agent.buildingId] ?? 0) + 1;
+			}
+		}
+		if (JSON.stringify(lines) !== JSON.stringify(this.lines)) this.lines = lines;
+
+		for (const item of this.items) {
+			const served = frame.served?.[item.id];
+			if (served === undefined) continue;
+			const fresh = served - (this.lastServed[item.id] ?? 0);
+			this.lastServed[item.id] = served;
+			if (fresh <= 0) continue;
+			const coins = fresh * (getGameItem(item.key)!.income ?? 0);
+			const before = this.stats[item.id] ?? { served: 0, earned: 0 };
+			this.stats = {
+				...this.stats,
+				[item.id]: { served: before.served + fresh, earned: before.earned + coins }
+			};
+			this.coins += coins;
+			this.earnings.push({ at: performance.now(), coins });
+			this.changed = true;
+			this.onEarned?.(item.id, coins);
+		}
+	};
+
+	/** Visitors trickle in through the gate until the park is as busy as it deserves. */
+	private updateVisitors() {
+		if (!this.live || this.paused) return;
+		if (this.agents.length < this.wantedVisitors) {
+			this.send('user.add', {
+				id: `visitor-${Date.now().toString(36)}-${this.nextVisitor++}`,
+				x: PARK_SIZE_M / 2 - 1 + Math.random() * 2,
+				y: PARK_SIZE_M - 0.8
+			});
+		} else if (this.agents.length > this.wantedVisitors) {
+			const leaving = this.agents.find((agent) => agent.state !== 'arrived');
+			// they may have joined a line in the meantime, then the next one leaves
+			if (leaving) simulationAdapter.command('user.remove', { id: leaving.id }).catch(() => {});
+		}
+	}
+
+	private save() {
+		this.changed = false;
+		try {
+			const park: SavedPark = { items: this.items, tiles: this.tiles, stats: this.stats, coins: this.coins };
+			localStorage.setItem(SAVE_KEY, JSON.stringify(park));
+		} catch {
+			this.say('This browser won’t let the park be saved.');
+		}
+	}
+
+	say(text: string) {
+		this.message = text;
+		if (this.messageTimer) clearTimeout(this.messageTimer);
+		this.messageTimer = setTimeout(() => (this.message = null), 2600);
+	}
+
+	private pay(price: number): boolean {
+		if (this.coins < price) {
+			this.say(`You need ${price - this.coins} more coins.`);
+			return false;
+		}
+		this.coins -= price;
+		return true;
+	}
+
+	toggleCategory(category: GameCategory) {
+		this.category = this.category === category ? null : category;
+		this.placing = null;
+		this.selectedId = null;
+	}
+
+	startPlacing(key: string) {
+		const def = getGameItem(key)!;
+		if (this.coins < def.price) {
+			this.say(`You need ${def.price - this.coins} more coins.`);
+			return;
+		}
+		this.selectedId = null;
+		this.placing = this.placing?.key === key ? null : { key, size: def.size ?? 'small', moveId: null };
+	}
+
+	startMoving(item: ParkItem) {
+		this.category = null;
+		this.selectedId = null;
+		this.placing = { key: item.key, size: item.size, moveId: item.id };
+	}
+
+	cancel() {
+		this.placing = null;
+		this.selectedId = null;
+	}
+
+	snap(key: string, size: GameSize, x: number, z: number): { x: number; z: number } {
+		const { widthM, depthM } = getItemFootprint(getGameItem(key)!, size);
+		const fit = (value: number, half: number) =>
+			Math.max(1 + half, Math.min(PARK_SIZE_M - 1 - half, snapToGrid(value)));
+		return { x: fit(x, widthM / 2), z: fit(z, depthM / 2) };
+	}
+
+	canPlace(key: string, size: GameSize, x: number, z: number, ignoreId: string | null = null): boolean {
+		const def = getGameItem(key)!;
+		const body = bodyRect(def, size, x, z);
+		const line = lineRect(def, size, x, z);
+		const wide = bodyRect(def, size, x, z, 0.5);
+		const inside = (rect: Rect, edge: number) =>
+			rect.x1 >= edge && rect.z1 >= edge && rect.x2 <= PARK_SIZE_M - edge && rect.z2 <= PARK_SIZE_M - edge;
+		if (!inside(body, 1) || (line && !inside(line, 0.5))) return false;
+		if (overlaps(body, gateRect) || (line && overlaps(line, gateRect))) return false;
+		if (Object.keys(this.tiles).some((tile) => overlaps(body, tileRect(tile)))) return false;
+
+		return !this.items.some((other) => {
+			if (other.id === ignoreId) return false;
+			const otherDef = getGameItem(other.key)!;
+			const otherLine = lineRect(otherDef, other.size, other.x, other.z);
+			// attractions keep a gap between them that visitors fit through
+			const bothBuildings = line && otherLine;
+			const otherBody = bodyRect(otherDef, other.size, other.x, other.z, bothBuildings ? 0.5 : 0);
+			return (
+				overlaps(bothBuildings ? wide : body, otherBody) ||
+				(line && overlaps(line, otherBody)) ||
+				(otherLine && overlaps(body, otherLine)) ||
+				(line && otherLine && overlaps(line, otherLine))
+			);
+		});
+	}
+
+	/** Puts down the item being placed or moved. Returns whether it worked. */
+	place(x: number, z: number): boolean {
+		const placing = this.placing;
+		if (!placing) return false;
+		const def = getGameItem(placing.key)!;
+		const at = this.snap(placing.key, placing.size, x, z);
+		if (!this.canPlace(placing.key, placing.size, at.x, at.z, placing.moveId)) {
+			this.say('It doesn’t fit here.');
+			return false;
+		}
+
+		if (placing.moveId) {
+			const moved = this.items.find((item) => item.id === placing.moveId);
+			if (!moved) return false;
+			const next = { ...moved, ...at };
+			this.items = this.items.map((item) => (item.id === next.id ? next : item));
+			const { type, payload } = toServer(next);
+			if (type === 'building') this.send('building.update', { id: next.id, x: next.x, y: next.z });
+			else {
+				this.send('obstacle.remove', { id: next.id });
+				this.send('obstacle.add', payload);
+			}
+			this.placing = null;
+			this.selectedId = next.id;
+		} else {
+			if (!this.pay(def.price)) return false;
+			const item: ParkItem = {
+				id: `${def.key}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+				key: def.key,
+				size: placing.size,
+				...at,
+				spent: def.price
+			};
+			this.items = [...this.items, item];
+			const { type, payload } = toServer(item);
+			this.send(`${type}.add`, payload);
+			// keep planting trees and lamps, but build attractions one at a time
+			if (def.buildingType || this.coins < def.price) this.placing = null;
+		}
+		this.changed = true;
+		return true;
+	}
+
+	upgrade(item: ParkItem) {
+		const upgrade = getUpgrade(getGameItem(item.key)!, item.size);
+		if (!upgrade) return;
+		if (!this.canPlace(item.key, upgrade.size, item.x, item.z, item.id)) {
+			this.say('There is no room to grow here. Try moving it first.');
+			return;
+		}
+		if (!this.pay(upgrade.price)) return;
+		const next = { ...item, size: upgrade.size, spent: item.spent + upgrade.price };
+		this.items = this.items.map((other) => (other.id === item.id ? next : other));
+		this.send('building.update', {
+			id: item.id,
+			size: next.size,
+			...getItemFootprint(getGameItem(item.key)!, next.size)
+		});
+		this.changed = true;
+	}
+
+	sellPrice(item: ParkItem): number {
+		return Math.floor(item.spent / 2);
+	}
+
+	sell(item: ParkItem) {
+		this.items = this.items.filter((other) => other.id !== item.id);
+		const { [item.id]: _removed, ...stats } = this.stats;
+		this.stats = stats;
+		this.coins += this.sellPrice(item);
+		this.selectedId = null;
+		this.send(`${toServer(item).type}.remove`, { id: item.id });
+		this.changed = true;
+	}
+
+	canPaint(tile: string): boolean {
+		const rect = tileRect(tile);
+		if (rect.x1 < 0 || rect.z1 < 0 || rect.x2 > PARK_SIZE_M || rect.z2 > PARK_SIZE_M) return false;
+		return !this.items.some((item) =>
+			overlaps(rect, bodyRect(getGameItem(item.key)!, item.size, item.x, item.z))
+		);
+	}
+
+	paint(tile: string, kind: TileKind | 'erase') {
+		const current = this.tiles[tile];
+		if (tile === GATE_TILE || current === kind) return;
+		const refund = current ? Math.floor(getGameItem(current)!.price / 2) : 0;
+		if (kind === 'erase') {
+			if (!current) return;
+			const { [tile]: _removed, ...tiles } = this.tiles;
+			this.tiles = tiles;
+		} else {
+			if (!this.canPaint(tile) || !this.pay(getGameItem(kind)!.price)) return;
+			this.tiles = { ...this.tiles, [tile]: kind };
+		}
+		this.coins += refund;
+		this.changed = true;
+	}
+
+	togglePause() {
+		this.paused = !this.paused;
+		this.send(this.paused ? 'simulation.pause' : 'simulation.start', {});
+	}
+
+	newPark() {
+		const park = emptyPark();
+		this.items = park.items;
+		this.tiles = park.tiles;
+		this.stats = park.stats;
+		this.coins = park.coins;
+		this.earnings = [];
+		this.incomePerMinute = 0;
+		this.paused = false;
+		this.category = null;
+		this.cancel();
+		this.save();
+		this.handleDisconnect();
+		this.connect();
+	}
+}
+
+export const gameStore = new GameStore();

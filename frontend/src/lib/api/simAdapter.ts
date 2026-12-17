@@ -11,8 +11,11 @@ import { getBuildingFootprint } from '#lib/utils/units.js';
 const WS_URL = (import.meta.env.VITE_WS_URL ?? 'ws://localhost:6050').replace(/\/+$/, '');
 const REQUEST_TIMEOUT_MS = 10_000;
 
+type BackendUser = { id: string; x: number; y: number; state?: string; targetBuildingId?: string | null };
+
 type BackendState = {
-	users?: Array<{ id: string; x: number; y: number }>;
+	users?: BackendUser[];
+	obstacles?: Array<{ id: string }>;
 	buildings?: Array<{ id: string }>;
 	paths?: Array<{ id: string }>;
 	openAreas?: Array<{ id: string }>;
@@ -24,7 +27,8 @@ type IncomingMessage = {
 	requestId?: string;
 	message?: string;
 	state?: BackendState;
-	users?: Array<{ id: string; x: number; y: number }>;
+	users?: BackendUser[];
+	served?: Record<string, number>;
 	tick?: number;
 };
 
@@ -79,8 +83,8 @@ class SimulationSocket {
 	private readonly pending = new Map<string, PendingRequest>();
 	private readonly snapshotWaiters = new Set<(state: BackendState) => void>();
 	private readonly stateWaiters = new Set<(state: BackendState) => void>();
-	onTick: (() => void) | null = null;
-	onDisconnect: (() => void) | null = null;
+	readonly tickListeners = new Set<(message: IncomingMessage) => void>();
+	readonly disconnectListeners = new Set<() => void>();
 	private requestNumber = 0;
 
 	async connect(): Promise<void> {
@@ -108,7 +112,7 @@ class SimulationSocket {
 				}
 				this.socket = null;
 				this.snapshot = null;
-				if (opened) this.onDisconnect?.();
+				if (opened) for (const listener of this.disconnectListeners) listener();
 			};
 		}).finally(() => {
 			this.connecting = null;
@@ -142,7 +146,7 @@ class SimulationSocket {
 					tick: message.tick ?? this.snapshot.simulation?.tick
 				}
 			};
-			this.onTick?.();
+			for (const listener of this.tickListeners) listener(message);
 		}
 
 		if (message.requestId) {
@@ -223,15 +227,21 @@ async function requestAll(messages: Array<[string, Record<string, unknown>?]>) {
 	await Promise.all(messages.map(([type, payload]) => backend.request(type, payload)));
 }
 
-async function loadLayout(payload: SimulationPayload) {
+async function clearServer() {
 	const current = await backend.getSnapshot();
 	await backend.request('simulation.reset');
 	await requestAll([
 		...(current.buildings ?? []).map((building) => ['building.remove', { id: building.id }] as [string, Record<string, unknown>]),
 		...(current.paths ?? []).map((path) => ['path.remove', { id: path.id }] as [string, Record<string, unknown>]),
-		...(current.openAreas ?? []).map((area) => ['openArea.remove', { id: area.id }] as [string, Record<string, unknown>])
+		...(current.openAreas ?? []).map((area) => ['openArea.remove', { id: area.id }] as [string, Record<string, unknown>]),
+		...(current.obstacles ?? []).map((obstacle) => ['obstacle.remove', { id: obstacle.id }] as [string, Record<string, unknown>])
 	]);
 	await backend.request('road.clear');
+	return current;
+}
+
+async function loadLayout(payload: SimulationPayload) {
+	await clearServer();
 
 	await requestAll([
 		...payload.buildings.map((building) => [
@@ -293,6 +303,13 @@ async function loadLayout(payload: SimulationPayload) {
 export interface SimulationFrame {
 	tick: number;
 	agents: BackendAgentFrame[];
+	/** People served so far, by building id. */
+	served?: Record<string, number>;
+}
+
+export interface ServerItem {
+	type: 'building' | 'obstacle';
+	payload: Record<string, unknown>;
 }
 
 export interface SimulationBackendAdapter {
@@ -303,6 +320,10 @@ export interface SimulationBackendAdapter {
 	resume(current: SimulationState): Promise<SimulationState>;
 	reset(payload: SimulationPayload, sessionId?: string | null): Promise<SimulationState>;
 	subscribe(onFrame: (frame: SimulationFrame) => void, onDisconnect: () => void): void;
+	/** Sends one change and waits for the server to accept it. */
+	command(type: string, payload?: Record<string, unknown>): Promise<void>;
+	/** Replaces everything on the server with a game park, without any people. */
+	loadPark(items: ServerItem[]): Promise<void>;
 }
 
 export const simulationAdapter: SimulationBackendAdapter = {
@@ -388,13 +409,31 @@ export const simulationAdapter: SimulationBackendAdapter = {
 	},
 
 	subscribe(onFrame, onDisconnect) {
-		backend.onTick = () => {
+		backend.tickListeners.add((message) => {
 			const state = backend.currentState ?? {};
 			onFrame({
 				tick: state.simulation?.tick ?? 0,
-				agents: (state.users ?? []).map((user) => ({ id: user.id, x: user.x, z: user.y }))
+				agents: (state.users ?? []).map((user) => ({
+					id: user.id,
+					x: user.x,
+					z: user.y,
+					state: user.state,
+					buildingId: user.targetBuildingId
+				})),
+				served: message.served
 			});
-		};
-		backend.onDisconnect = onDisconnect;
+		});
+		backend.disconnectListeners.add(onDisconnect);
+	},
+
+	async command(type, payload) {
+		await backend.request(type, payload);
+	},
+
+	async loadPark(items) {
+		const before = await clearServer();
+		if (!before.obstacles) throw new Error('old-server');
+		await requestAll(items.map((item) => [`${item.type}.add`, item.payload]));
+		await backend.request('simulation.start');
 	}
 };
