@@ -1,4 +1,4 @@
-import { serializeLayoutForBackend, simulationAdapter } from '#lib/api/simAdapter.js';
+import { serializeLayoutForBackend, simulationAdapter, type SimulationFrame } from '#lib/api/simAdapter.js';
 import { FAIR_PRESETS, cloneFairLayout } from '#lib/data/fairPresets.js';
 import type {
 	BeforeAfterComparison,
@@ -50,7 +50,7 @@ export class FairStore {
 
 	private organizeSnapshot: FairLayout | null = null;
 
-	simState = $state<SimulationState>({
+	simState = $state.raw<SimulationState>({
 		sessionId: null,
 		status: 'idle',
 		tick: 0,
@@ -64,12 +64,11 @@ export class FairStore {
 	});
 
 	private toastTimer: ReturnType<typeof setTimeout> | null = null;
-	private pollTimer: ReturnType<typeof setInterval> | null = null;
 	private healthTimer: ReturnType<typeof setInterval> | null = null;
-	private pollInFlight = false;
 
 	constructor() {
 		if (typeof window !== 'undefined') {
+			simulationAdapter.subscribe(this.handleFrame, this.handleDisconnect);
 			void this.checkBackendHealth();
 			this.healthTimer = setInterval(() => {
 				if (this.simState.status !== 'running') {
@@ -83,6 +82,8 @@ export class FairStore {
 		const health = await simulationAdapter.checkHealth();
 		this.simState = {
 			...this.simState,
+			status:
+				health.connected && this.simState.status === 'disconnected' ? 'idle' : this.simState.status,
 			backendConnected: health.connected,
 			executionEnvironment: health.executionEnvironment,
 			executionDetail: health.executionDetail,
@@ -557,64 +558,36 @@ export class FairStore {
 		this.selectedZoneId = null;
 	}
 
-	private stopPolling() {
-		if (this.pollTimer) {
-			clearInterval(this.pollTimer);
-			this.pollTimer = null;
-		}
-		this.pollInFlight = false;
-	}
+	private handleFrame = (frame: SimulationFrame) => {
+		if (this.simState.status !== 'running') return;
+		this.simState = { ...this.simState, tick: frame.tick, agents: frame.agents };
+	};
 
-	private startPolling() {
-		this.stopPolling();
-		this.pollTimer = setInterval(async () => {
-			if (this.pollInFlight || this.simState.status !== 'running' || !this.simState.sessionId) {
-				return;
-			}
-			this.pollInFlight = true;
-			try {
-				const frame = await simulationAdapter.pollFrames(this.simState.sessionId);
-				if (this.simState.status !== 'running') return;
-				this.simState = {
-					...this.simState,
-					tick: frame.tick,
-					agents: frame.agents,
-					telemetry: frame.telemetry ?? this.simState.telemetry,
-					backendConnected: true,
-					executionEnvironment: frame.executionEnvironment,
-					executionDetail: frame.executionDetail
-				};
-			} catch (err) {
-				this.stopPolling();
-				this.simState = {
-					...this.simState,
-					status: 'disconnected',
-					backendConnected: false,
-					executionEnvironment: 'disconnected',
-					message: `Lost connection to simulation backend (${err instanceof Error ? err.message : 'offline'}).`
-				};
-			} finally {
-				this.pollInFlight = false;
-			}
-		}, 180);
-	}
+	private handleDisconnect = () => {
+		this.simState = {
+			...this.simState,
+			status: 'disconnected',
+			backendConnected: false,
+			executionEnvironment: 'disconnected',
+			message: 'Lost connection to simulation backend.',
+			agents: []
+		};
+	};
 
 	async startSimulation() {
-		this.stopPolling();
+		if (this.simState.status === 'paused') {
+			this.simState = await simulationAdapter.resume(this.simState);
+			return;
+		}
 		const payload = serializeLayoutForBackend(this.activeLayout, this.sizeDefaults);
 		this.simState = await simulationAdapter.start(payload);
-		if (this.simState.status === 'running' && this.simState.sessionId) {
-			this.startPolling();
-		}
 	}
 
 	async pauseSimulation() {
-		this.stopPolling();
 		this.simState = await simulationAdapter.pause(this.simState.sessionId, this.simState);
 	}
 
 	async resetSimulation() {
-		this.stopPolling();
 		const prevSessionId = this.simState.sessionId;
 		const payload = serializeLayoutForBackend(this.activeLayout, this.sizeDefaults);
 		this.simState = await simulationAdapter.reset(payload, prevSessionId);

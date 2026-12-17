@@ -33,5 +33,11 @@ namespace ai {
         }
         return false;
     }
+    void ShopManager::update(float dt) {
+        for (const auto& shop : shops) shop->update(dt);
+    }
+    void ShopManager::clearPeople() {
+        for (const auto& shop : shops) shop->clear();
+    }
     void ShopManager::reset() { shops.clear(); }
 }

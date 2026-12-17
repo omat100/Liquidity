@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <exception>
 #include <memory>
+#include <random>
 
 namespace networking {
     namespace {
@@ -80,6 +81,19 @@ namespace networking {
             auto it = object.find(key);
             if (it == object.end() || !it->value().is_string()) return fallback;
             return std::string(it->value().as_string().c_str());
+        }
+
+        object::Size parseSize(const std::string& name) {
+            if (name == "small") return object::Size::small;
+            if (name == "large") return object::Size::large;
+            if (name == "ultraLarge") return object::Size::ultraLarge;
+            return object::Size::medium;
+        }
+
+        float randomSpeed() {
+            static std::mt19937 rng(std::random_device{}());
+            std::uniform_real_distribution<float> dist(0.9f, 1.8f);
+            return dist(rng);
         }
     }
 
@@ -218,9 +232,10 @@ namespace networking {
     std::string SimulationController::tick(float dt) {
         if (simulationStatus != "running") return "";
         const auto& people = ai::CrowdManager::getInstance().getPeople();
-        if (people.empty()) return "";
 
+        ai::ShopManager::getInstance().update(dt);
         ai::CrowdManager::getInstance().update(dt);
+        ai::CrowdManager::getInstance().assignRandomShops(road);
         ++tickCount;
         ++seq;
 
@@ -318,6 +333,7 @@ namespace networking {
             }
             if (type == "simulation.reset") {
                 ai::CrowdManager::getInstance().reset();
+                ai::ShopManager::getInstance().clearPeople();
                 userById.clear();
                 simulationStatus = "idle";
                 tickCount = 0;
@@ -337,6 +353,7 @@ namespace networking {
                     math::Transform{{static_cast<float>(x), static_cast<float>(y)}, {0.0f, 0.0f}});
                 object::People* pointer = person.get();
                 pointer->setId(id);
+                pointer->setSpeed(randomSpeed());
                 ai::CrowdManager::getInstance().addPerson(std::move(person));
                 userById[id] = pointer;
                 return updated("user.add", requestId);
@@ -460,6 +477,7 @@ namespace networking {
                 info.size = stringOr(*payload, "size", "medium");
                 info.label = stringOr(*payload, "label", stringOr(*payload, "name", "Building"));
                 info.building = pointer;
+                pointer->setSize(parseSize(info.size));
                 buildings[pointer] = info;
                 buildingById[id] = pointer;
                 return updated("building.add", requestId);
@@ -479,7 +497,10 @@ namespace networking {
                     building->setPosition(position);
                 }
                 if (payload->contains("label")) info.label = stringOr(*payload, "label", info.label);
-                if (payload->contains("size")) info.size = stringOr(*payload, "size", info.size);
+                if (payload->contains("size")) {
+                    info.size = stringOr(*payload, "size", info.size);
+                    building->setSize(parseSize(info.size));
+                }
                 return updated("building.update", requestId);
             }
 
@@ -488,6 +509,7 @@ namespace networking {
                 auto buildingIt = buildingById.find(id);
                 if (buildingIt == buildingById.end()) return error(requestId, "Building not found");
                 object::Building* building = buildingIt->second;
+                building->releaseAll();
                 ai::ShopManager::getInstance().removeShop(building);
                 buildings.erase(building);
                 buildingById.erase(buildingIt);

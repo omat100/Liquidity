@@ -25,6 +25,8 @@ namespace ai {
             object::Building* getRandomShop();
             bool contains(const object::Building* building) const;
             bool removeShop(const object::Building* building);
+            void update(float dt);
+            void clearPeople();
             void reset();
             // std::unique_ptr<object::Building> transferPerson(size_t index);
     };

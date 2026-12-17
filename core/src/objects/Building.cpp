@@ -2,9 +2,18 @@
 #include "../AI/CrowdManager.hpp"
 #include "Size.hpp"
 
+#include <random>
+
+float object::Building::randomDelay() {
+    static std::mt19937 rng(std::random_device{}());
+    std::uniform_real_distribution<float> dist(1.0f, 4.0f);
+    return dist(rng);
+}
 void object::Building::update(float dt) {
     if(queuePeople.empty()) return;
-    if(!dt%1000){
+    releaseTimer -= dt;
+    if(releaseTimer <= 0.0f){
+        releaseTimer = randomDelay();
         int i = 0;
         switch (this->bSize) {
             case object::Size::small: {
@@ -13,6 +22,7 @@ void object::Building::update(float dt) {
                     queuePeople.pop();
                     i++;
                 }
+                break;
             }
             case object::Size::medium: {
                 while (!queuePeople.empty() && i <= 5) {
@@ -20,6 +30,7 @@ void object::Building::update(float dt) {
                     queuePeople.pop();
                     i++;
                 }
+                break;
             }
             case object::Size::large: {
                 while (!queuePeople.empty() && i <= 7) {
@@ -27,14 +38,23 @@ void object::Building::update(float dt) {
                     queuePeople.pop();
                     i++;
                 }
+                break;
             }
-            default: {
-                while (!queuePeople.empty()){
+            case object::Size::ultraLarge: {
+                while (!queuePeople.empty() && i <= 10) {
                     ai::CrowdManager::getInstance().addPerson(std::move(queuePeople.front()));
                     queuePeople.pop();
+                    i++;
                 }
+                break;
             }
         }
+    }
+}
+void object::Building::releaseAll() {
+    while (!queuePeople.empty()) {
+        ai::CrowdManager::getInstance().addPerson(std::move(queuePeople.front()));
+        queuePeople.pop();
     }
 }
 void object::Building::add(std::unique_ptr<People> person) {

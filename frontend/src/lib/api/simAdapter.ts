@@ -4,7 +4,6 @@ import type {
 	FairLayout,
 	SimulationPayload,
 	SimulationState,
-	SimulationTelemetry,
 	SizeDefaults
 } from '#lib/types/fair.js';
 import { getBuildingFootprint } from '#lib/utils/units.js';
@@ -80,7 +79,8 @@ class SimulationSocket {
 	private readonly pending = new Map<string, PendingRequest>();
 	private readonly snapshotWaiters = new Set<(state: BackendState) => void>();
 	private readonly stateWaiters = new Set<(state: BackendState) => void>();
-	private readonly tickWaiters = new Set<() => void>();
+	onTick: (() => void) | null = null;
+	onDisconnect: (() => void) | null = null;
 	private requestNumber = 0;
 
 	async connect(): Promise<void> {
@@ -108,6 +108,7 @@ class SimulationSocket {
 				}
 				this.socket = null;
 				this.snapshot = null;
+				if (opened) this.onDisconnect?.();
 			};
 		}).finally(() => {
 			this.connecting = null;
@@ -141,7 +142,7 @@ class SimulationSocket {
 					tick: message.tick ?? this.snapshot.simulation?.tick
 				}
 			};
-			for (const waiter of this.tickWaiters) waiter();
+			this.onTick?.();
 		}
 
 		if (message.requestId) {
@@ -185,21 +186,6 @@ class SimulationSocket {
 		});
 		this.socket!.send(JSON.stringify({ type, requestId, ...(payload ? { payload } : {}) }));
 		return response;
-	}
-
-	async waitForNextTick(): Promise<void> {
-		await this.connect();
-		await new Promise<void>((resolve) => {
-			const timeout = setTimeout(() => {
-				this.tickWaiters.delete(onTick);
-				resolve();
-			}, REQUEST_TIMEOUT_MS);
-			const onTick = () => {
-				clearTimeout(timeout);
-				resolve();
-			};
-			this.tickWaiters.add(onTick);
-		});
 	}
 
 	get currentState(): BackendState | null {
@@ -302,20 +288,19 @@ async function loadLayout(payload: SimulationPayload) {
 	await backend.request('simulation.start');
 }
 
+export interface SimulationFrame {
+	tick: number;
+	agents: BackendAgentFrame[];
+}
+
 export interface SimulationBackendAdapter {
 	getBaseUrl(): string;
 	checkHealth(): Promise<{ connected: boolean; executionEnvironment: ExecutionEnvironment; executionDetail: string }>;
 	start(payload: SimulationPayload): Promise<SimulationState>;
 	pause(sessionId: string | null, current: SimulationState): Promise<SimulationState>;
+	resume(current: SimulationState): Promise<SimulationState>;
 	reset(payload: SimulationPayload, sessionId?: string | null): Promise<SimulationState>;
-	pollFrames(sessionId: string): Promise<{
-		tick: number;
-		status: string;
-		agents: BackendAgentFrame[];
-		telemetry: SimulationTelemetry | null;
-		executionEnvironment: ExecutionEnvironment;
-		executionDetail: string;
-	}>;
+	subscribe(onFrame: (frame: SimulationFrame) => void, onDisconnect: () => void): void;
 }
 
 export const simulationAdapter: SimulationBackendAdapter = {
@@ -371,6 +356,15 @@ export const simulationAdapter: SimulationBackendAdapter = {
 		}
 	},
 
+	async resume(current: SimulationState): Promise<SimulationState> {
+		try {
+			await backend.request('simulation.start');
+			return frontendState(backend.currentState ?? {}, current.lastPayload, 'Simulation resumed by WebSocket backend.');
+		} catch (err) {
+			return { ...current, message: `Resume failed (${err instanceof Error ? err.message : 'offline'}).` };
+		}
+	},
+
 	async reset(payload: SimulationPayload): Promise<SimulationState> {
 		try {
 			await backend.request('simulation.reset');
@@ -391,16 +385,14 @@ export const simulationAdapter: SimulationBackendAdapter = {
 		}
 	},
 
-	async pollFrames() {
-		await backend.waitForNextTick();
-		const state = backend.currentState ?? {};
-		return {
-			tick: state.simulation?.tick ?? 0,
-			status: state.simulation?.status ?? 'running',
-			agents: (state.users ?? []).map((user) => ({ id: user.id, x: user.x, z: user.y })),
-			telemetry: null,
-			executionEnvironment: executionEnvironment(),
-			executionDetail: `Connected to ${executionEnvironment()} WebSocket backend (${WS_URL})`
+	subscribe(onFrame, onDisconnect) {
+		backend.onTick = () => {
+			const state = backend.currentState ?? {};
+			onFrame({
+				tick: state.simulation?.tick ?? 0,
+				agents: (state.users ?? []).map((user) => ({ id: user.id, x: user.x, z: user.y }))
+			});
 		};
+		backend.onDisconnect = onDisconnect;
 	}
 };

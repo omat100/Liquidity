@@ -13,6 +13,7 @@
 		getStallAssetDef
 	} from '#lib/data/assetMapping.js';
 	import type {
+		BackendAgentFrame,
 		BuildingType,
 		OpenAreaZone,
 		PaletteDragPayload,
@@ -44,6 +45,10 @@
 	let zoneGroup: THREE.Group | null = null;
 	let previewGroup: THREE.Group | null = null;
 	let crowdMesh: THREE.InstancedMesh | null = null;
+	let currentAgents: BackendAgentFrame[] = [];
+	let previousAgents = new Map<string, BackendAgentFrame>();
+	let frameTime = 0;
+	let frameGapMs = 33;
 	let snowPoints: THREE.Points | null = null;
 
 	let buildingMeshes: THREE.Object3D[] = [];
@@ -1184,9 +1189,19 @@
 		}
 	}
 
+	function receiveAgentFrame() {
+		const agents = fairStore.simState.agents;
+		if (agents === currentAgents) return;
+		const now = performance.now();
+		previousAgents = new Map(currentAgents.map((agent) => [agent.id, agent]));
+		currentAgents = agents;
+		frameGapMs = Math.min(100, Math.max(1, now - frameTime));
+		frameTime = now;
+	}
+
 	function updateAgentInstances() {
 		if (!crowdMesh) return;
-		const agents = fairStore.simState.agents;
+		const agents = currentAgents;
 		if (fairStore.mode !== 'simulate' || agents.length === 0) {
 			crowdMesh.count = 0;
 			return;
@@ -1196,8 +1211,15 @@
 		const halfL = layout.lengthM / 2;
 		const count = Math.min(agents.length, MAX_AGENTS);
 		crowdMesh.count = count;
+		const blend = Math.min(1, (performance.now() - frameTime) / frameGapMs);
 		for (let i = 0; i < count; i++) {
-			dummy.position.set(agents[i].x - halfW, 0, agents[i].z - halfL);
+			const agent = agents[i];
+			const from = previousAgents.get(agent.id) ?? agent;
+			dummy.position.set(
+				from.x + (agent.x - from.x) * blend - halfW,
+				0,
+				from.z + (agent.z - from.z) * blend - halfL
+			);
 			dummy.scale.set(1, 1, 1);
 			dummy.updateMatrix();
 			crowdMesh.setMatrixAt(i, dummy.matrix);
@@ -1535,6 +1557,8 @@
 				attr.needsUpdate = true;
 			}
 
+			updateAgentInstances();
+
 			if (renderer && scene && camera) {
 				renderer.render(scene, camera);
 			}
@@ -1581,9 +1605,7 @@
 	});
 
 	$effect(() => {
-		void fairStore.simState.agents;
-		void fairStore.mode;
-		updateAgentInstances();
+		receiveAgentFrame();
 	});
 </script>
 
