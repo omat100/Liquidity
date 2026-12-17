@@ -25,6 +25,5 @@ namespace navigation {
     }
 
     const std::vector<Node>& Road::getNodes() const { return nodes; }
-
     const std::vector<Edge>& Road::getEdges() const { return edges; }
 }
