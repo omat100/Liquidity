@@ -75,11 +75,11 @@
 
 	<section class="panel-section hero-sec">
 		<div class="sec-head">
-			<span>MarketTwin Safety Twin</span>
-			<span class="pill pill-info">Demo Ready</span>
+			<span>C++ Crowd Engine</span>
+			<span class="pill pill-info">WebSocket</span>
 		</div>
 		<p class="hero-desc">
-			Prevent dangerous crowd crush at large events. Run a stress test to locate bottlenecks, then apply an automated safety fix and compare before vs. after.
+			Connect to the live crowd simulation and stream agent positions into the venue view.
 		</p>
 		<button
 			type="button"
@@ -87,7 +87,7 @@
 			disabled={fairStore.simState.status === 'running'}
 			onclick={() => fairStore.startSimulation()}
 		>
-			{fairStore.simState.status === 'running' ? 'Simulation Running…' : 'Run Stress Test'}
+			{fairStore.simState.status === 'running' ? 'Simulation Running…' : 'Start Crowd Simulation'}
 		</button>
 	</section>
 

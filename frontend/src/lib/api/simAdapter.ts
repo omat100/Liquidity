@@ -9,29 +9,31 @@ import type {
 } from '#lib/types/fair.js';
 import { getBuildingFootprint } from '#lib/utils/units.js';
 
-const DEFAULT_LOCAL_API = 'http://localhost:6050';
-const CONFIGURED_API = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '');
-const API_BASE = CONFIGURED_API || DEFAULT_LOCAL_API;
+const WS_URL = (import.meta.env.VITE_WS_URL ?? 'ws://localhost:6050').replace(/\/+$/, '');
+const REQUEST_TIMEOUT_MS = 10_000;
 
-function inferExecutionEnvironment(
-	reported?: string | null
-): { env: ExecutionEnvironment; detail: string } {
-	const explicit = (reported ?? import.meta.env.VITE_EXECUTION_ENV ?? '').toLowerCase();
-	const isAwsUrl =
-		/\.(amazonaws\.com|awsapprunner\.com|amplifyapp\.com|cloudfront\.net)/i.test(API_BASE);
+type BackendState = {
+	users?: Array<{ id: string; x: number; y: number }>;
+	buildings?: Array<{ id: string }>;
+	paths?: Array<{ id: string }>;
+	openAreas?: Array<{ id: string }>;
+	simulation?: { status?: string; tick?: number };
+};
 
-	if (explicit === 'aws' || isAwsUrl) {
-		return {
-			env: 'aws',
-			detail: `Executed on AWS (${API_BASE})`
-		};
-	}
+type IncomingMessage = {
+	type?: string;
+	requestId?: string;
+	message?: string;
+	state?: BackendState;
+	users?: Array<{ id: string; x: number; y: number }>;
+	tick?: number;
+};
 
-	return {
-		env: 'local',
-		detail: `Executed locally on your computer (${API_BASE})`
-	};
-}
+type PendingRequest = {
+	resolve: (message: IncomingMessage) => void;
+	reject: (error: Error) => void;
+	timer: ReturnType<typeof setTimeout>;
+};
 
 export function serializeLayoutForBackend(
 	layout: FairLayout,
@@ -42,42 +44,267 @@ export function serializeLayoutForBackend(
 		layoutName: layout.name,
 		dimensionsM: { width: layout.widthM, length: layout.lengthM },
 		sizeDefaultsM: JSON.parse(JSON.stringify(sizeDefaults)) as SizeDefaults,
-		buildings: layout.buildings.map((b) => ({
-			id: b.id,
-			buildingType: b.buildingType,
-			size: b.size,
-			positionM: { x: b.x, z: b.z },
-			footprintM: { ...getBuildingFootprint(b, sizeDefaults) },
-			isSittingArea: Boolean(b.isSittingArea)
+		buildings: layout.buildings.map((building) => ({
+			id: building.id,
+			buildingType: building.buildingType,
+			size: building.size,
+			positionM: { x: building.x, z: building.z },
+			footprintM: { ...getBuildingFootprint(building, sizeDefaults) },
+			isSittingArea: Boolean(building.isSittingArea)
 		})),
 		zones: {
-			paths: layout.paths.map((p) => ({
-				id: p.id,
-				startM: { x: p.x1, z: p.z1 },
-				endM: { x: p.x2, z: p.z2 },
-				widthM: p.widthM,
+			paths: layout.paths.map((path) => ({
+				id: path.id,
+				startM: { x: path.x1, z: path.z1 },
+				endM: { x: path.x2, z: path.z2 },
+				widthM: path.widthM,
 				movement: 'bidirectional'
 			})),
-			openAreas: layout.openAreas.map((oa) => ({
-				id: oa.id,
-				xM: oa.x,
-				zM: oa.z,
-				widthM: oa.widthM,
-				lengthM: oa.lengthM,
+			openAreas: layout.openAreas.map((area) => ({
+				id: area.id,
+				xM: area.x,
+				zM: area.z,
+				widthM: area.widthM,
+				lengthM: area.lengthM,
 				movement: 'omnidirectional',
-				isAutoFilled: Boolean(oa.isAutoFilled)
+				isAutoFilled: Boolean(area.isAutoFilled)
 			}))
 		}
 	};
 }
 
+class SimulationSocket {
+	private socket: WebSocket | null = null;
+	private connecting: Promise<void> | null = null;
+	private snapshot: BackendState | null = null;
+	private readonly pending = new Map<string, PendingRequest>();
+	private readonly snapshotWaiters = new Set<(state: BackendState) => void>();
+	private readonly stateWaiters = new Set<(state: BackendState) => void>();
+	private readonly tickWaiters = new Set<() => void>();
+	private requestNumber = 0;
+
+	async connect(): Promise<void> {
+		if (this.socket?.readyState === WebSocket.OPEN) return;
+		if (this.connecting) return this.connecting;
+
+		this.connecting = new Promise<void>((resolve, reject) => {
+			const socket = new WebSocket(WS_URL);
+			this.socket = socket;
+			let opened = false;
+			socket.onopen = () => {
+				opened = true;
+				resolve();
+			};
+			socket.onmessage = (event) => this.handleMessage(String(event.data));
+			socket.onerror = () => {
+				if (!opened) reject(new Error(`Unable to connect to WebSocket backend at ${WS_URL}`));
+			};
+			socket.onclose = () => {
+				if (!opened) reject(new Error(`WebSocket connection to ${WS_URL} closed`));
+				for (const [id, request] of this.pending) {
+					clearTimeout(request.timer);
+					request.reject(new Error('WebSocket connection closed'));
+					this.pending.delete(id);
+				}
+				this.socket = null;
+				this.snapshot = null;
+			};
+		}).finally(() => {
+			this.connecting = null;
+		});
+
+		return this.connecting;
+	}
+
+	private handleMessage(raw: string) {
+		let message: IncomingMessage;
+		try {
+			message = JSON.parse(raw) as IncomingMessage;
+		} catch {
+			return;
+		}
+
+		if (message.state) {
+			this.snapshot = message.state;
+			for (const waiter of this.snapshotWaiters) waiter(message.state);
+			this.snapshotWaiters.clear();
+			for (const waiter of this.stateWaiters) waiter(message.state);
+			this.stateWaiters.clear();
+		}
+		if (message.type === 'simulation.tick' && this.snapshot) {
+			this.snapshot = {
+				...this.snapshot,
+				users: message.users ?? this.snapshot.users,
+				simulation: {
+					...this.snapshot.simulation,
+					status: 'running',
+					tick: message.tick ?? this.snapshot.simulation?.tick
+				}
+			};
+			for (const waiter of this.tickWaiters) waiter();
+		}
+
+		if (message.requestId) {
+			const request = this.pending.get(message.requestId);
+			if (request) {
+				clearTimeout(request.timer);
+				this.pending.delete(message.requestId);
+				if (message.type === 'error') request.reject(new Error(message.message ?? 'Backend request failed'));
+				else request.resolve(message);
+			}
+		}
+	}
+
+	async getSnapshot(): Promise<BackendState> {
+		await this.connect();
+		if (this.snapshot) return this.snapshot;
+		const statePromise = new Promise<BackendState>((resolve, reject) => {
+			const timeout = setTimeout(() => {
+				this.snapshotWaiters.delete(onState);
+				reject(new Error('Timed out waiting for backend state snapshot'));
+			}, REQUEST_TIMEOUT_MS);
+			const onState = (state: BackendState) => {
+				clearTimeout(timeout);
+				resolve(state);
+			};
+			this.snapshotWaiters.add(onState);
+		});
+		this.socket!.send(JSON.stringify({ type: 'state.get' }));
+		return statePromise;
+	}
+
+	async request(type: string, payload?: Record<string, unknown>): Promise<IncomingMessage> {
+		await this.connect();
+		const requestId = `web-${++this.requestNumber}`;
+		const response = new Promise<IncomingMessage>((resolve, reject) => {
+			const timer = setTimeout(() => {
+				this.pending.delete(requestId);
+				reject(new Error(`Timed out waiting for ${type} response`));
+			}, REQUEST_TIMEOUT_MS);
+			this.pending.set(requestId, { resolve, reject, timer });
+		});
+		this.socket!.send(JSON.stringify({ type, requestId, ...(payload ? { payload } : {}) }));
+		return response;
+	}
+
+	async waitForNextTick(): Promise<void> {
+		await this.connect();
+		await new Promise<void>((resolve) => {
+			const timeout = setTimeout(() => {
+				this.tickWaiters.delete(onTick);
+				resolve();
+			}, REQUEST_TIMEOUT_MS);
+			const onTick = () => {
+				clearTimeout(timeout);
+				resolve();
+			};
+			this.tickWaiters.add(onTick);
+		});
+	}
+
+	get currentState(): BackendState | null {
+		return this.snapshot;
+	}
+}
+
+const backend = new SimulationSocket();
+
+function executionEnvironment(): ExecutionEnvironment {
+	return (import.meta.env.VITE_EXECUTION_ENV ?? 'local').toLowerCase() === 'aws' ? 'aws' : 'local';
+}
+
+function frontendState(
+	state: BackendState,
+	payload: SimulationPayload | null,
+	message: string
+): SimulationState {
+	const status = state.simulation?.status;
+	return {
+		sessionId: 'websocket',
+		status: status === 'running' ? 'running' : status === 'paused' ? 'paused' : 'idle',
+		tick: state.simulation?.tick ?? 0,
+		backendConnected: true,
+		executionEnvironment: executionEnvironment(),
+		executionDetail: `Connected to ${executionEnvironment()} WebSocket backend (${WS_URL})`,
+		message,
+		agents: (state.users ?? []).map((user) => ({ id: user.id, x: user.x, z: user.y })),
+		telemetry: null,
+		lastPayload: payload
+	};
+}
+
+async function requestAll(messages: Array<[string, Record<string, unknown>?]>) {
+	await Promise.all(messages.map(([type, payload]) => backend.request(type, payload)));
+}
+
+async function loadLayout(payload: SimulationPayload) {
+	const current = await backend.getSnapshot();
+	await backend.request('simulation.reset');
+	await requestAll([
+		...(current.buildings ?? []).map((building) => ['building.remove', { id: building.id }] as [string, Record<string, unknown>]),
+		...(current.paths ?? []).map((path) => ['path.remove', { id: path.id }] as [string, Record<string, unknown>]),
+		...(current.openAreas ?? []).map((area) => ['openArea.remove', { id: area.id }] as [string, Record<string, unknown>])
+	]);
+	await backend.request('road.clear');
+
+	await requestAll([
+		...payload.buildings.map((building) => [
+			'building.add',
+			{
+				id: building.id,
+				buildingType: building.buildingType,
+				size: building.size,
+				label: building.isSittingArea ? 'Sitting Area' : building.id,
+				x: building.positionM.x,
+				y: building.positionM.z
+			}
+		] as [string, Record<string, unknown>]),
+		...payload.zones.paths.map((path) => [
+			'path.add',
+			{
+				id: path.id,
+				x1: path.startM.x,
+				z1: path.startM.z,
+				x2: path.endM.x,
+				z2: path.endM.z,
+				widthM: path.widthM
+			}
+		] as [string, Record<string, unknown>]),
+		...payload.zones.openAreas.map((area) => [
+			'openArea.add',
+			{
+				id: area.id,
+				x: area.xM,
+				z: area.zM,
+				widthM: area.widthM,
+				lengthM: area.lengthM
+			}
+		] as [string, Record<string, unknown>])
+	]);
+
+	const peopleCount = Math.max(60, Math.min(350, Math.floor(payload.dimensionsM.width * payload.dimensionsM.length * 0.14)));
+	const seededUsers = Array.from({ length: peopleCount }, (_, index) => {
+		const xRatio = ((index * 0.61803398875) % 1);
+		const yRatio = ((index * 0.75487766625) % 1);
+		return {
+			id: `fair-${payload.layoutId}-${index + 1}`,
+			x: 1 + xRatio * Math.max(1, payload.dimensionsM.width - 2),
+			y: 1 + yRatio * Math.max(1, payload.dimensionsM.length - 2)
+		};
+	});
+	await requestAll(seededUsers.map((user) => ['user.add', user]));
+	if (payload.buildings.length > 0) {
+		await requestAll(seededUsers.map((user, index) => [
+			'user.assignShop',
+			{ userId: user.id, buildingId: payload.buildings[index % payload.buildings.length].id }
+		]));
+	}
+	await backend.request('simulation.start');
+}
+
 export interface SimulationBackendAdapter {
 	getBaseUrl(): string;
-	checkHealth(): Promise<{
-		connected: boolean;
-		executionEnvironment: ExecutionEnvironment;
-		executionDetail: string;
-	}>;
+	checkHealth(): Promise<{ connected: boolean; executionEnvironment: ExecutionEnvironment; executionDetail: string }>;
 	start(payload: SimulationPayload): Promise<SimulationState>;
 	pause(sessionId: string | null, current: SimulationState): Promise<SimulationState>;
 	reset(payload: SimulationPayload, sessionId?: string | null): Promise<SimulationState>;
@@ -91,73 +318,34 @@ export interface SimulationBackendAdapter {
 	}>;
 }
 
-/**
- * Typed adapter connecting the Svelte frontend to the Flask simulation backend
- * (either local on your computer at http://localhost:6050 or remote on AWS via VITE_API_BASE_URL).
- */
 export const simulationAdapter: SimulationBackendAdapter = {
 	getBaseUrl() {
-		return API_BASE;
+		return WS_URL;
 	},
 
 	async checkHealth() {
-		const controller = new AbortController();
-		const timer = setTimeout(() => controller.abort(), 2500);
 		try {
-			const res = await fetch(`${API_BASE}/api/simulation/health`, {
-				method: 'GET',
-				signal: controller.signal
-			});
-			if (!res.ok) throw new Error(`HTTP ${res.status}`);
-			const data = (await res.json()) as { executionEnvironment?: string };
-			const exec = inferExecutionEnvironment(data.executionEnvironment);
+			await backend.getSnapshot();
+			await backend.request('ping');
 			return {
 				connected: true,
-				executionEnvironment: exec.env,
-				executionDetail: exec.detail
+				executionEnvironment: executionEnvironment(),
+				executionDetail: `Connected to ${executionEnvironment()} WebSocket backend (${WS_URL})`
 			};
 		} catch {
 			return {
 				connected: false,
-				executionEnvironment: 'disconnected' as ExecutionEnvironment,
-				executionDetail: `Backend unreachable at ${API_BASE}`
+				executionEnvironment: 'disconnected',
+				executionDetail: `WebSocket backend unreachable at ${WS_URL}`
 			};
-		} finally {
-			clearTimeout(timer);
 		}
 	},
 
 	async start(payload: SimulationPayload): Promise<SimulationState> {
 		try {
-			const res = await fetch(`${API_BASE}/api/simulation/start`, {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify(payload)
-			});
-			if (!res.ok) throw new Error(`HTTP ${res.status}`);
-			const data = (await res.json()) as {
-				sessionId?: string;
-				tick?: number;
-				agents?: BackendAgentFrame[];
-				telemetry?: SimulationTelemetry | null;
-				executionEnvironment?: string;
-			};
-			const exec = inferExecutionEnvironment(data.executionEnvironment);
-			return {
-				sessionId: data.sessionId ?? `sim-${Date.now()}`,
-				status: 'running',
-				tick: data.tick ?? 0,
-				backendConnected: true,
-				executionEnvironment: exec.env,
-				executionDetail: exec.detail,
-				message:
-					exec.env === 'aws'
-						? 'Connected to AWS simulation backend.'
-						: 'Connected to local simulation backend.',
-				agents: data.agents ?? [],
-				telemetry: data.telemetry ?? null,
-				lastPayload: payload
-			};
+			await loadLayout(payload);
+			const state = backend.currentState ?? await backend.getSnapshot();
+			return frontendState(state, payload, 'Connected to WebSocket crowd simulation.');
 		} catch (err) {
 			return {
 				sessionId: null,
@@ -165,8 +353,8 @@ export const simulationAdapter: SimulationBackendAdapter = {
 				tick: 0,
 				backendConnected: false,
 				executionEnvironment: 'disconnected',
-				executionDetail: `Backend unreachable at ${API_BASE}`,
-				message: `Simulation backend unavailable (${err instanceof Error ? err.message : 'offline'}). Start backend with "python -m backend" or set VITE_API_BASE_URL for AWS.`,
+				executionDetail: `WebSocket backend unreachable at ${WS_URL}`,
+				message: `Could not start simulation (${err instanceof Error ? err.message : 'offline'}). Start the C++ WebSocket server on port 6050.`,
 				agents: [],
 				telemetry: null,
 				lastPayload: payload
@@ -174,73 +362,28 @@ export const simulationAdapter: SimulationBackendAdapter = {
 		}
 	},
 
-	async pause(sessionId: string | null, current: SimulationState): Promise<SimulationState> {
-		if (!sessionId) {
-			return {
-				...current,
-				status: current.backendConnected ? 'paused' : 'disconnected',
-				message: current.backendConnected
-					? 'Simulation paused.'
-					: 'Backend not connected.'
-			};
-		}
-
+	async pause(_sessionId: string | null, current: SimulationState): Promise<SimulationState> {
 		try {
-			const res = await fetch(`${API_BASE}/api/simulation/pause`, {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ sessionId })
-			});
-			if (!res.ok) throw new Error(`HTTP ${res.status}`);
-			const data = (await res.json()) as { executionEnvironment?: string };
-			const exec = inferExecutionEnvironment(data.executionEnvironment);
-			return {
-				...current,
-				status: 'paused',
-				executionEnvironment: exec.env,
-				executionDetail: exec.detail,
-				message: 'Simulation paused by backend.'
-			};
+			await backend.request('simulation.pause');
+			return frontendState(backend.currentState ?? {}, current.lastPayload, 'Simulation paused by WebSocket backend.');
 		} catch (err) {
-			return {
-				...current,
-				status: 'paused',
-				message: `Pause failed (${err instanceof Error ? err.message : 'offline'}).`
-			};
+			return { ...current, message: `Pause failed (${err instanceof Error ? err.message : 'offline'}).` };
 		}
 	},
 
-	async reset(payload: SimulationPayload, sessionId?: string | null): Promise<SimulationState> {
+	async reset(payload: SimulationPayload): Promise<SimulationState> {
 		try {
-			const res = await fetch(`${API_BASE}/api/simulation/reset`, {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ layoutId: payload.layoutId, sessionId: sessionId ?? null })
-			});
-			if (!res.ok) throw new Error(`HTTP ${res.status}`);
-			const data = (await res.json()) as { executionEnvironment?: string };
-			const exec = inferExecutionEnvironment(data.executionEnvironment);
-			return {
-				sessionId: null,
-				status: 'idle',
-				tick: 0,
-				backendConnected: true,
-				executionEnvironment: exec.env,
-				executionDetail: exec.detail,
-				message: 'Simulation reset by backend.',
-				agents: [],
-				telemetry: null,
-				lastPayload: payload
-			};
+			await backend.request('simulation.reset');
+			return frontendState(backend.currentState ?? {}, payload, 'Simulation reset by WebSocket backend.');
 		} catch {
 			return {
 				sessionId: null,
-				status: 'idle',
+				status: 'disconnected',
 				tick: 0,
 				backendConnected: false,
 				executionEnvironment: 'disconnected',
-				executionDetail: `Backend unreachable at ${API_BASE}`,
-				message: `Simulation reset (backend offline at ${API_BASE}).`,
+				executionDetail: `WebSocket backend unreachable at ${WS_URL}`,
+				message: `Simulation reset failed (WebSocket backend offline at ${WS_URL}).`,
 				agents: [],
 				telemetry: null,
 				lastPayload: payload
@@ -248,24 +391,16 @@ export const simulationAdapter: SimulationBackendAdapter = {
 		}
 	},
 
-	async pollFrames(sessionId: string) {
-		const res = await fetch(`${API_BASE}/api/simulation/frames/${encodeURIComponent(sessionId)}`);
-		if (!res.ok) throw new Error(`HTTP ${res.status}`);
-		const data = (await res.json()) as {
-			tick?: number;
-			status?: string;
-			agents?: BackendAgentFrame[];
-			telemetry?: SimulationTelemetry | null;
-			executionEnvironment?: string;
-		};
-		const exec = inferExecutionEnvironment(data.executionEnvironment);
+	async pollFrames() {
+		await backend.waitForNextTick();
+		const state = backend.currentState ?? {};
 		return {
-			tick: data.tick ?? 0,
-			status: data.status ?? 'running',
-			agents: data.agents ?? [],
-			telemetry: data.telemetry ?? null,
-			executionEnvironment: exec.env,
-			executionDetail: exec.detail
+			tick: state.simulation?.tick ?? 0,
+			status: state.simulation?.status ?? 'running',
+			agents: (state.users ?? []).map((user) => ({ id: user.id, x: user.x, z: user.y })),
+			telemetry: null,
+			executionEnvironment: executionEnvironment(),
+			executionDetail: `Connected to ${executionEnvironment()} WebSocket backend (${WS_URL})`
 		};
 	}
 };
