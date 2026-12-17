@@ -29,20 +29,20 @@ export const FAIR_PRESETS: FairLayout[] = [
 			{ id: 'b-stl-2', buildingType: 'Stall', size: 'medium', x: 6, z: 20, label: 'Hot Pretzels' },
 			{ id: 'b-stl-3', buildingType: 'Stall', size: 'medium', x: 30, z: 12, label: 'Cocoa Chalet' },
 			{ id: 'b-stl-4', buildingType: 'Stall', size: 'medium', x: 30, z: 20, label: 'Craft Booth' },
-			{ id: 'b-ht-1', buildingType: 'HeaterTent', size: 'small', x: 12, z: 28, label: 'Brazier Tent' },
+			{ id: 'b-ht-1', buildingType: 'HeaterTent', size: 'small', x: 10, z: 29, label: 'Brazier Tent' },
 			{
 				id: 'b-sit-1',
 				buildingType: 'HeaterTent',
 				size: 'ultraLarge',
-				x: 24,
-				z: 28,
+				x: 26,
+				z: 29,
 				label: 'Sitting Area',
 				isSittingArea: true
 			}
 		],
 		paths: [
-			{ id: 'p-1', kind: 'Path', x1: 18, z1: 35, x2: 18, z2: 10, widthM: 2.5 },
-			{ id: 'p-2', kind: 'Path', x1: 9, z1: 16, x2: 27, z2: 16, widthM: 2 }
+			{ id: 'p-1', kind: 'Path', x1: 17, z1: 35, x2: 17, z2: 9, widthM: 2.5 },
+			{ id: 'p-2', kind: 'Path', x1: 9.5, z1: 16, x2: 26.5, z2: 16, widthM: 2 }
 		],
 		openAreas: [{ id: 'oa-1', kind: 'OpenArea', x: 11, z: 9, widthM: 14, lengthM: 12 }]
 	},
@@ -62,8 +62,9 @@ export const FAIR_PRESETS: FairLayout[] = [
 			{ id: 'c-ht-1', buildingType: 'HeaterTent', size: 'medium', x: 14, z: 16, label: 'Heater Gazebo' }
 		],
 		paths: [
-			{ id: 'cp-1', kind: 'Path', x1: 14, z1: 27, x2: 14, z2: 20, widthM: 2.5 },
-			{ id: 'cp-2', kind: 'Path', x1: 7, z1: 16, x2: 21, z2: 16, widthM: 2 }
+			{ id: 'cp-1', kind: 'Path', x1: 14, z1: 27, x2: 14, z2: 19, widthM: 2.5 },
+			{ id: 'cp-2', kind: 'Path', x1: 6.5, z1: 16, x2: 10.5, z2: 16, widthM: 2 },
+			{ id: 'cp-3', kind: 'Path', x1: 17.5, z1: 16, x2: 21.5, z2: 16, widthM: 2 }
 		],
 		openAreas: [{ id: 'coa-1', kind: 'OpenArea', x: 8, z: 7, widthM: 12, lengthM: 6 }]
 	},
@@ -90,11 +91,11 @@ export const FAIR_PRESETS: FairLayout[] = [
 				label: 'Sitting Area',
 				isSittingArea: true
 			},
-			{ id: 'g-ht-1', buildingType: 'HeaterTent', size: 'small', x: 26, z: 15, label: 'Center Heater' }
+			{ id: 'g-ht-1', buildingType: 'HeaterTent', size: 'small', x: 26, z: 11, label: 'Center Heater' }
 		],
 		paths: [
-			{ id: 'gp-1', kind: 'Path', x1: 48, z1: 15, x2: 14, z2: 15, widthM: 3 },
-			{ id: 'gp-2', kind: 'Path', x1: 26, z1: 8, x2: 26, z2: 22, widthM: 2 }
+			{ id: 'gp-1', kind: 'Path', x1: 48, z1: 15, x2: 13.5, z2: 15, widthM: 3 },
+			{ id: 'gp-2', kind: 'Path', x1: 26, z1: 17.5, x2: 26, z2: 22, widthM: 2 }
 		],
 		openAreas: [{ id: 'goa-1', kind: 'OpenArea', x: 13, z: 8, widthM: 10, lengthM: 14 }]
 	},
