@@ -18,6 +18,7 @@ import type {
 import {
 	DEFAULT_SIZE_DEFINITIONS,
 	canPlaceBuilding,
+	canPlacePathZone,
 	clampBuildingCenter,
 	getBuildingFootprint,
 	isUltraLargeDisallowed,
@@ -25,12 +26,16 @@ import {
 } from '#lib/utils/units.js';
 import { fillUnassignedAsOpenArea } from '#lib/utils/zones.js';
 
+export type EditDialogType = 'none' | 'add_stall' | 'add_path_area' | 'edit_asset_setting';
+
 export class FairStore {
 	savedLayouts = $state<FairLayout[]>(FAIR_PRESETS.map(cloneFairLayout));
 	activeLayoutId = $state<string>(FAIR_PRESETS[0].id);
 	mode = $state<EditorMode>('edit');
 	unit = $state<DistanceUnit>('m');
 	editTool = $state<EditTool>('select');
+	activeEditDialog = $state<EditDialogType>('none');
+	isOrganizingLayout = $state<boolean>(false);
 	sizeDefaults = $state<SizeDefaults>(
 		JSON.parse(JSON.stringify(DEFAULT_SIZE_DEFINITIONS)) as SizeDefaults
 	);
@@ -40,6 +45,8 @@ export class FairStore {
 	activeDragItem = $state<PaletteDragPayload | null>(null);
 	setupModalOpen = $state<boolean>(true);
 	toastMessage = $state<string | null>(null);
+
+	private organizeSnapshot: FairLayout | null = null;
 
 	simState = $state<SimulationState>({
 		sessionId: null,
@@ -109,6 +116,9 @@ export class FairStore {
 	}
 
 	openPresetInEditor(presetId: string) {
+		this.isOrganizingLayout = false;
+		this.organizeSnapshot = null;
+		this.activeEditDialog = 'none';
 		this.selectLayout(presetId);
 		this.mode = 'edit';
 		this.editTool = 'select';
@@ -116,6 +126,9 @@ export class FairStore {
 	}
 
 	createCustomLayout(name: string, widthM: number, lengthM: number) {
+		this.isOrganizingLayout = false;
+		this.organizeSnapshot = null;
+		this.activeEditDialog = 'none';
 		const cleanW = Math.max(10, Math.min(150, Number(widthM.toFixed(1))));
 		const cleanL = Math.max(10, Math.min(150, Number(lengthM.toFixed(1))));
 		const id = `custom-${Date.now().toString(36)}`;
@@ -139,10 +152,62 @@ export class FairStore {
 		this.setupModalOpen = false;
 	}
 
+	toggleEditDialog(dialog: Exclude<EditDialogType, 'none'>) {
+		if (this.activeEditDialog === dialog) {
+			this.activeEditDialog = 'none';
+			this.editTool = 'select';
+			return;
+		}
+		this.activeEditDialog = dialog;
+		if (dialog === 'add_path_area') {
+			if (this.editTool === 'select') this.editTool = 'draw_path';
+		} else {
+			this.editTool = 'select';
+		}
+	}
+
+	closeEditDialog() {
+		this.activeEditDialog = 'none';
+		this.editTool = 'select';
+	}
+
+	beginOrganizeLayout() {
+		if (this.mode !== 'edit' || this.isOrganizingLayout) return;
+		this.organizeSnapshot = cloneFairLayout(this.activeLayout);
+		this.isOrganizingLayout = true;
+		this.activeEditDialog = 'none';
+		this.editTool = 'select';
+	}
+
+	confirmOrganizeLayout() {
+		this.organizeSnapshot = null;
+		this.isOrganizingLayout = false;
+		this.selectedBuildingId = null;
+		this.selectedZoneId = null;
+		this.notify('Layout changes confirmed.');
+	}
+
+	cancelOrganizeLayout() {
+		if (this.organizeSnapshot) {
+			const idx = this.savedLayouts.findIndex((l) => l.id === this.activeLayoutId);
+			if (idx >= 0) {
+				this.savedLayouts[idx] = cloneFairLayout(this.organizeSnapshot);
+			}
+		}
+		this.organizeSnapshot = null;
+		this.isOrganizingLayout = false;
+		this.selectedBuildingId = null;
+		this.selectedZoneId = null;
+		this.notify('Layout changes cancelled.');
+	}
+
 	setMode(nextMode: EditorMode) {
 		if (nextMode === this.mode) return;
 		if (this.mode === 'edit' && nextMode === 'simulate') {
 			// Leaving Edit mode: finalize unassigned walkable floor space as Open Area
+			this.organizeSnapshot = null;
+			this.isOrganizingLayout = false;
+			this.activeEditDialog = 'none';
 			this.applyAutoOpenAreaFill();
 			this.selectedBuildingId = null;
 			this.selectedZoneId = null;
@@ -156,6 +221,8 @@ export class FairStore {
 		if (this.mode === 'simulate' && nextMode === 'edit') {
 			// Returning to Edit mode: remove auto-generated Open Areas so space remains editable
 			this.clearAutoOpenAreas();
+			this.activeEditDialog = 'none';
+			this.editTool = 'select';
 			this.mode = 'edit';
 		}
 	}
@@ -191,7 +258,7 @@ export class FairStore {
 				this.sizeDefaults
 			)
 		) {
-			this.notify('Cannot place here: overlaps an existing object or exceeds layout bounds.');
+			this.notify('Cannot place here: overlaps an existing asset, path, or exceeds bounds.');
 			return false;
 		}
 
@@ -256,6 +323,32 @@ export class FairStore {
 		patch: Partial<Pick<PlacedBuilding, 'size' | 'label' | 'isSittingArea' | 'buildingType'>>
 	) {
 		if (this.mode !== 'edit') return;
+		const existing = this.activeLayout.buildings.find((item) => item.id === id);
+		if (!existing) return;
+
+		const nextSize = patch.size ?? existing.size;
+		const nextFp = this.sizeDefaults[nextSize];
+		const clamped = clampBuildingCenter(
+			existing.x,
+			existing.z,
+			nextFp.widthM,
+			nextFp.depthM,
+			this.activeLayout.widthM,
+			this.activeLayout.lengthM
+		);
+
+		if (
+			patch.size !== undefined &&
+			!canPlaceBuilding(
+				{ id, x: clamped.x, z: clamped.z, widthM: nextFp.widthM, depthM: nextFp.depthM },
+				this.activeLayout,
+				this.sizeDefaults
+			)
+		) {
+			this.notify('Cannot change size: new footprint would overlap another asset or path.');
+			return;
+		}
+
 		this.updateActiveLayout((layout) => {
 			const b = layout.buildings.find((item) => item.id === id);
 			if (!b) return;
@@ -266,8 +359,6 @@ export class FairStore {
 			if (b.buildingType !== 'HeaterTent' || b.size !== 'ultraLarge') {
 				b.isSittingArea = false;
 			}
-			const fp = getBuildingFootprint(b, this.sizeDefaults);
-			const clamped = clampBuildingCenter(b.x, b.z, fp.widthM, fp.depthM, layout.widthM, layout.lengthM);
 			b.x = clamped.x;
 			b.z = clamped.z;
 		});
@@ -283,15 +374,45 @@ export class FairStore {
 		}
 	}
 
-	updateSizeDefault(size: Size, widthM: number, depthM: number) {
+	updateSizeDefault(size: Size, widthM: number, depthM: number): boolean {
 		const cleanW = Math.max(1, Math.min(40, Number(widthM.toFixed(2))));
 		const cleanD = Math.max(1, Math.min(40, Number(depthM.toFixed(2))));
-		this.sizeDefaults = {
+		const candidateDefaults: SizeDefaults = {
 			...this.sizeDefaults,
 			[size]: { widthM: cleanW, depthM: cleanD }
 		};
 
-		// Keep all placed objects referencing this Size within layout bounds
+		// Verify resizing placed assets of this size does not introduce overlaps with paths or other assets
+		const testLayout = cloneFairLayout(this.activeLayout);
+		for (const b of testLayout.buildings) {
+			if (b.size === size) {
+				const clamped = clampBuildingCenter(
+					b.x,
+					b.z,
+					cleanW,
+					cleanD,
+					testLayout.widthM,
+					testLayout.lengthM
+				);
+				b.x = clamped.x;
+				b.z = clamped.z;
+			}
+		}
+		for (const b of testLayout.buildings) {
+			if (b.size !== size) continue;
+			if (
+				!canPlaceBuilding(
+					{ id: b.id, x: b.x, z: b.z, widthM: cleanW, depthM: cleanD },
+					testLayout,
+					candidateDefaults
+				)
+			) {
+				this.notify('Cannot resize: an existing asset would overlap a path or another asset.');
+				return false;
+			}
+		}
+
+		this.sizeDefaults = candidateDefaults;
 		this.updateActiveLayout((layout) => {
 			for (const b of layout.buildings) {
 				if (b.size === size) {
@@ -308,19 +429,34 @@ export class FairStore {
 				}
 			}
 		});
+		return true;
 	}
 
 	resetSizeDefaults() {
-		this.sizeDefaults = JSON.parse(JSON.stringify(DEFAULT_SIZE_DEFINITIONS)) as SizeDefaults;
+		const defaults = JSON.parse(JSON.stringify(DEFAULT_SIZE_DEFINITIONS)) as SizeDefaults;
+		for (const b of this.activeLayout.buildings) {
+			const fp = defaults[b.size];
+			if (
+				!canPlaceBuilding(
+					{ id: b.id, x: b.x, z: b.z, widthM: fp.widthM, depthM: fp.depthM },
+					this.activeLayout,
+					defaults
+				)
+			) {
+				this.notify('Cannot reset sizes: placed assets would overlap a path or another asset.');
+				return;
+			}
+		}
+		this.sizeDefaults = defaults;
 	}
 
-	addPathZone(x1: number, z1: number, x2: number, z2: number, widthM = 2.5) {
-		if (this.mode !== 'edit') return;
+	addPathZone(x1: number, z1: number, x2: number, z2: number, widthM = 2.5): boolean {
+		if (this.mode !== 'edit') return false;
 		const sx1 = Math.max(0, Math.min(this.activeLayout.widthM, snapToGrid(x1)));
 		const sz1 = Math.max(0, Math.min(this.activeLayout.lengthM, snapToGrid(z1)));
 		const sx2 = Math.max(0, Math.min(this.activeLayout.widthM, snapToGrid(x2)));
 		const sz2 = Math.max(0, Math.min(this.activeLayout.lengthM, snapToGrid(z2)));
-		if (Math.hypot(sx2 - sx1, sz2 - sz1) < 1) return;
+		if (Math.hypot(sx2 - sx1, sz2 - sz1) < 1) return false;
 
 		const zone: PathZone = {
 			id: `path-${Date.now().toString(36)}`,
@@ -331,10 +467,17 @@ export class FairStore {
 			z2: sz2,
 			widthM
 		};
+
+		if (!canPlacePathZone(zone, this.activeLayout, this.sizeDefaults)) {
+			this.notify('Cannot place path: overlaps an existing asset.');
+			return false;
+		}
+
 		this.updateActiveLayout((layout) => {
 			layout.paths.push(zone);
 		});
 		this.selectedZoneId = zone.id;
+		return true;
 	}
 
 	addOpenAreaZone(x1: number, z1: number, x2: number, z2: number) {
