@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { cloneLayout } from '#lib/data/presets.js';
 	import type { CedarViolation, Obstacle, VenueLayout } from '#lib/types/markettwin.js';
 
 	interface Props {
@@ -35,22 +36,20 @@
 	let viewH = $state(500);
 	let dragging: { id: string; offX: number; offY: number } | null = null;
 
-	const violatingIds = $derived(
-		new Set(violations.flatMap((v) => v.objectIds))
-	);
-
-	const selectedObstacle = $derived(
-		layout.obstacles.find((o) => o.id === selectedId) ?? null
-	);
+	const isWaterfront = $derived(layout.id === 'nye-waterfront');
+	const violatingIds = $derived(new Set(violations.flatMap((v) => v.objectIds)));
+	const selectedObstacle = $derived(layout.obstacles.find((o) => o.id === selectedId) ?? null);
 
 	const transform = $derived.by(() => {
-		const pad = 42;
+		const padTop = isWaterfront ? 68 : 42;
+		const padSide = 44;
+		const padBottom = 46;
 		const scale = Math.min(
-			(viewW - pad * 2) / layout.widthM,
-			(viewH - pad * 2) / layout.heightM
+			(viewW - padSide * 2) / layout.widthM,
+			(viewH - padTop - padBottom) / layout.heightM
 		);
 		const ox = (viewW - layout.widthM * scale) / 2;
-		const oy = (viewH - layout.heightM * scale) / 2;
+		const oy = padTop + (viewH - padTop - padBottom - layout.heightM * scale) / 2;
 		return { scale: Math.max(2, scale), ox, oy };
 	});
 
@@ -58,7 +57,7 @@
 		if (v < 0.8) return [0, 0, 0, 0];
 		if (v < 1.8) {
 			const t = (v - 0.8) / 1.0;
-			return [16, 185, 129, Math.round(40 + t * 90)];
+			return [16, 185, 129, Math.round(45 + t * 85)];
 		}
 		if (v < 3.0) {
 			const t = (v - 1.8) / 1.2;
@@ -101,6 +100,24 @@
 		hctx.putImageData(img, 0, 0);
 	}
 
+	function rectClosestPair(a: Obstacle, b: Obstacle) {
+		const ax =
+			a.x + a.w < b.x
+				? a.x + a.w
+				: b.x + b.w < a.x
+					? a.x
+					: (Math.max(a.x, b.x) + Math.min(a.x + a.w, b.x + b.w)) / 2;
+		const ay =
+			a.y + a.h < b.y
+				? a.y + a.h
+				: b.y + b.h < a.y
+					? a.y
+					: (Math.max(a.y, b.y) + Math.min(a.y + a.h, b.y + b.h)) / 2;
+		const bx = b.x + b.w < a.x ? b.x + b.w : a.x + a.w < b.x ? b.x : ax;
+		const by = b.y + b.h < a.y ? b.y + b.h : a.y + a.h < b.y ? b.y : ay;
+		return { ax, ay, bx, by, dist: Math.hypot(bx - ax, by - ay) };
+	}
+
 	function draw() {
 		if (!canvasEl) return;
 		const dpr = window.devicePixelRatio || 1;
@@ -110,16 +127,66 @@
 		if (!ctx) return;
 
 		ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-		ctx.fillStyle = '#09101d';
+		ctx.fillStyle = '#080e1a';
 		ctx.fillRect(0, 0, viewW, viewH);
 
 		const { scale, ox, oy } = transform;
 		const wPx = layout.widthM * scale;
 		const hPx = layout.heightM * scale;
 
-		// Venue ground
-		ctx.fillStyle = '#111a2d';
+		// North harbor water strip for NYE Waterfront preset
+		if (isWaterfront) {
+			const waterH = Math.min(oy, 52);
+			const wg = ctx.createLinearGradient(0, oy - waterH, 0, oy);
+			wg.addColorStop(0, '#041226');
+			wg.addColorStop(1, '#0b2a4a');
+			ctx.fillStyle = wg;
+			ctx.fillRect(ox - 12, oy - waterH, wPx + 24, waterH);
+
+			ctx.strokeStyle = 'rgba(125, 211, 252, 0.16)';
+			ctx.lineWidth = 1;
+			for (let r = 0; r < 5; r++) {
+				const ry = oy - 8 - r * 8;
+				ctx.beginPath();
+				ctx.moveTo(ox + (r % 2) * 18, ry);
+				ctx.lineTo(ox + wPx - ((r + 1) % 2) * 24, ry);
+				ctx.stroke();
+			}
+
+			ctx.fillStyle = 'rgba(125, 211, 252, 0.72)';
+			ctx.font = '600 10px JetBrains Mono, monospace';
+			ctx.textAlign = 'center';
+			ctx.fillText('≈  HARBOR WATERFRONT · FIREWORKS VIEW NORTH  ≈', ox + wPx / 2, oy - 14);
+			ctx.textAlign = 'start';
+		}
+
+		// Venue plaza ground
+		ctx.fillStyle = '#131d31';
 		ctx.fillRect(ox, oy, wPx, hPx);
+
+		// Waterfront timber boardwalk promenade along north edge + central avenue tint
+		if (isWaterfront) {
+			const boardH = 10 * scale;
+			ctx.fillStyle = 'rgba(120, 74, 42, 0.22)';
+			ctx.fillRect(ox, oy, wPx, boardH);
+			ctx.strokeStyle = 'rgba(217, 155, 102, 0.12)';
+			ctx.lineWidth = 1;
+			for (let x = 0; x <= layout.widthM; x += 2) {
+				ctx.beginPath();
+				ctx.moveTo(ox + x * scale, oy);
+				ctx.lineTo(ox + x * scale, oy + boardH);
+				ctx.stroke();
+			}
+
+			ctx.fillStyle = 'rgba(248, 250, 252, 0.03)';
+			ctx.fillRect(ox + 30 * scale, oy + boardH, 20 * scale, hPx - boardH);
+
+			ctx.fillStyle = 'rgba(226, 232, 240, 0.26)';
+			ctx.font = '600 10px Inter, sans-serif';
+			ctx.textAlign = 'center';
+			ctx.fillText('FIREWORKS VIEWING PLAZA', ox + 40 * scale, oy + 13.5 * scale);
+			ctx.textAlign = 'start';
+		}
 
 		// 5 m metric grid
 		ctx.strokeStyle = 'rgba(148, 163, 184, 0.08)';
@@ -147,13 +214,13 @@
 			const h = hz.h * scale;
 			ctx.save();
 			ctx.fillStyle = 'rgba(56, 189, 248, 0.14)';
-			ctx.strokeStyle = 'rgba(56, 189, 248, 0.5)';
+			ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
 			ctx.setLineDash([5, 4]);
 			ctx.lineWidth = 1.5;
 			ctx.fillRect(x, y, w, h);
 			ctx.strokeRect(x, y, w, h);
 			ctx.clip();
-			ctx.strokeStyle = 'rgba(125, 211, 252, 0.14)';
+			ctx.strokeStyle = 'rgba(125, 211, 252, 0.16)';
 			ctx.setLineDash([]);
 			for (let i = -h; i < w + h; i += 14) {
 				ctx.beginPath();
@@ -164,7 +231,7 @@
 			ctx.restore();
 			ctx.fillStyle = '#7dd3fc';
 			ctx.font = '600 10px Inter, sans-serif';
-			ctx.fillText(`ICE ${Math.round(hz.speedMultiplier * 100)}% speed`, x + 6, y + 14);
+			ctx.fillText(`WEST PIER ICE · ${Math.round(hz.speedMultiplier * 100)}% speed`, x + 6, y + 14);
 		}
 
 		// Live density heatmap overlay
@@ -175,20 +242,47 @@
 			ctx.restore();
 		}
 
-		// Perimeter border
-		ctx.strokeStyle = 'rgba(203, 213, 225, 0.4)';
+		// Subtle festoon string-light guide lines across waterfront alley
+		if (isWaterfront) {
+			const leftStalls = ['st1', 'st2', 'st3'];
+			ctx.save();
+			ctx.strokeStyle = 'rgba(253, 224, 71, 0.2)';
+			ctx.setLineDash([2, 6]);
+			ctx.lineWidth = 1.2;
+			leftStalls.forEach((lid, i) => {
+				const l = layout.obstacles.find((o) => o.id === lid);
+				const r = layout.obstacles.find((o) => o.id === ['st4', 'st5', 'st6'][i]);
+				if (!l || !r) return;
+				ctx.beginPath();
+				ctx.moveTo(ox + (l.x + l.w) * scale, oy + (l.y + l.h / 2) * scale);
+				ctx.lineTo(ox + r.x * scale, oy + (r.y + r.h / 2) * scale);
+				ctx.stroke();
+			});
+			ctx.restore();
+		}
+
+		// Perimeter border & harbor bollards
+		ctx.strokeStyle = isWaterfront ? 'rgba(217, 155, 102, 0.5)' : 'rgba(203, 213, 225, 0.4)';
 		ctx.lineWidth = 2;
 		ctx.strokeRect(ox, oy, wPx, hPx);
+		if (isWaterfront) {
+			ctx.fillStyle = '#fbbf24';
+			for (let x = 4; x < layout.widthM; x += 8) {
+				ctx.beginPath();
+				ctx.arc(ox + x * scale, oy, 2.5, 0, Math.PI * 2);
+				ctx.fill();
+			}
+		}
 
-		// Heater 2.5m clearance rings drawn beneath obstacles
+		// Heater 2.5 m clearance rings beneath obstacles
 		for (const obs of layout.obstacles) {
 			if (obs.type !== 'heater_tent') continue;
 			const pad = 2.5 * scale;
 			ctx.save();
 			ctx.strokeStyle = violatingIds.has(obs.id)
-				? 'rgba(239, 68, 68, 0.85)'
+				? 'rgba(239, 68, 68, 0.9)'
 				: 'rgba(249, 115, 22, 0.55)';
-			ctx.fillStyle = 'rgba(249, 115, 22, 0.06)';
+			ctx.fillStyle = 'rgba(249, 115, 22, 0.07)';
 			ctx.setLineDash([4, 4]);
 			ctx.lineWidth = 1.5;
 			ctx.beginPath();
@@ -197,14 +291,53 @@
 				oy + obs.y * scale - pad,
 				obs.w * scale + pad * 2,
 				obs.h * scale + pad * 2,
-				8
+				10
 			);
 			ctx.fill();
 			ctx.stroke();
 			ctx.restore();
 		}
 
-		// Obstacles
+		// Live aisle / heater violation lines matching Cedar thresholds
+		for (let i = 0; i < layout.obstacles.length; i++) {
+			for (let j = i + 1; j < layout.obstacles.length; j++) {
+				const a = layout.obstacles[i];
+				const b = layout.obstacles[j];
+				const pair = rectClosestPair(a, b);
+				const isHeaterPair = a.type === 'heater_tent' || b.type === 'heater_tent';
+				const limit = isHeaterPair ? 2.5 : 3.0;
+				if (pair.dist < limit) {
+					ctx.save();
+					ctx.strokeStyle = '#ef4444';
+					ctx.lineWidth = 2;
+					ctx.setLineDash([3, 3]);
+					ctx.beginPath();
+					ctx.moveTo(ox + pair.ax * scale, oy + pair.ay * scale);
+					ctx.lineTo(ox + pair.bx * scale, oy + pair.by * scale);
+					ctx.stroke();
+					ctx.setLineDash([]);
+					const mx = ox + ((pair.ax + pair.bx) / 2) * scale;
+					const my = oy + ((pair.ay + pair.by) / 2) * scale;
+					ctx.fillStyle = '#7f1d1d';
+					ctx.fillRect(mx - 19, my - 8, 38, 16);
+					ctx.fillStyle = '#fecaca';
+					ctx.font = '700 9px JetBrains Mono, monospace';
+					ctx.textAlign = 'center';
+					ctx.textBaseline = 'middle';
+					ctx.fillText(`${pair.dist.toFixed(1)}m`, mx, my);
+					ctx.restore();
+				}
+			}
+		}
+
+		// Obstacles with chalet/stage/gazebo architectural styling
+		const paletteMap: Record<Obstacle['type'], { fill: string; stroke: string; stripe: string }> = {
+			stall: { fill: '#7c2d12', stroke: '#f59e0b', stripe: 'rgba(254, 243, 199, 0.16)' },
+			heater_tent: { fill: '#9a3412', stroke: '#fb923c', stripe: 'rgba(253, 186, 116, 0.25)' },
+			stage: { fill: '#312e81', stroke: '#818cf8', stripe: 'rgba(165, 180, 252, 0.2)' },
+			barricade: { fill: '#334155', stroke: '#cbd5e1', stripe: 'rgba(248, 250, 252, 0.2)' }
+		};
+
 		for (const obs of layout.obstacles) {
 			const x = ox + obs.x * scale;
 			const y = oy + obs.y * scale;
@@ -212,13 +345,7 @@
 			const h = obs.h * scale;
 			const isSelected = obs.id === selectedId;
 			const isBad = violatingIds.has(obs.id);
-
-			const palette = {
-				stall: { fill: '#92400e', stroke: '#f59e0b' },
-				heater_tent: { fill: '#9a3412', stroke: '#fb923c' },
-				stage: { fill: '#3730a3', stroke: '#818cf8' },
-				barricade: { fill: '#334155', stroke: '#94a3b8' }
-			}[obs.type];
+			const palette = paletteMap[obs.type];
 
 			ctx.save();
 			if (isBad) {
@@ -229,24 +356,45 @@
 			ctx.strokeStyle = isBad ? '#ef4444' : isSelected ? '#38bdf8' : palette.stroke;
 			ctx.lineWidth = isBad || isSelected ? 2.5 : 1.5;
 			ctx.beginPath();
-			ctx.roundRect(x, y, w, h, 4);
+			ctx.roundRect(x, y, w, h, obs.type === 'heater_tent' ? 10 : 4);
 			ctx.fill();
+
+			if (obs.type === 'stall') {
+				ctx.strokeStyle = palette.stripe;
+				ctx.lineWidth = 1;
+				ctx.beginPath();
+				ctx.moveTo(x + 2, y + h / 2);
+				ctx.lineTo(x + w - 2, y + h / 2);
+				ctx.stroke();
+				for (let sx = x + 6; sx < x + w - 4; sx += 10) {
+					ctx.fillStyle = palette.stripe;
+					ctx.fillRect(sx, y + 1, 4, h - 2);
+				}
+			} else if (obs.type === 'heater_tent') {
+				ctx.fillStyle = 'rgba(254, 215, 170, 0.35)';
+				ctx.beginPath();
+				ctx.arc(x + w / 2, y + h / 2, Math.min(w, h) * 0.24, 0, Math.PI * 2);
+				ctx.fill();
+			} else if (obs.type === 'stage') {
+				ctx.fillStyle = palette.stripe;
+				ctx.fillRect(x + 4, y + 3, w - 8, 5);
+			}
+
 			ctx.stroke();
 			ctx.restore();
 
-			// Label
 			if (w > 26 && h > 16) {
 				ctx.fillStyle = '#f8fafc';
 				ctx.font = '600 10px Inter, sans-serif';
 				ctx.textAlign = 'center';
 				ctx.textBaseline = 'middle';
-				ctx.fillText(obs.label.slice(0, 16), x + w / 2, y + h / 2);
+				ctx.fillText(obs.label.slice(0, 18), x + w / 2, y + h / 2);
 				ctx.textAlign = 'start';
 				ctx.textBaseline = 'alphabetic';
 			}
 		}
 
-		// Exits on perimeter
+		// Exit gates anchored on perimeter edges
 		const closedSet = new Set(layout.scenario.closedExitIds);
 		for (const ex of layout.exits) {
 			const closed = closedSet.has(ex.id);
@@ -254,8 +402,8 @@
 			const cx = ox + ex.x * scale;
 			const cy = oy + ex.y * scale;
 			const vertical = ex.edge === 'east' || ex.edge === 'west';
-			const ew = vertical ? 10 : ex.widthM * scale;
-			const eh = vertical ? ex.widthM * scale : 10;
+			const ew = vertical ? 11 : ex.widthM * scale;
+			const eh = vertical ? ex.widthM * scale : 11;
 
 			ctx.save();
 			if (bad) {
@@ -270,21 +418,21 @@
 			ctx.restore();
 
 			ctx.fillStyle = closed ? '#fca5a5' : '#e2e8f0';
-			ctx.font = '600 10px JetBrains Mono, monospace';
+			ctx.font = '700 10px JetBrains Mono, monospace';
 			ctx.textAlign = 'center';
-			const labelY = ex.edge === 'south' ? cy + 20 : cy - 12;
+			const labelX = ex.edge === 'west' ? cx + 34 : ex.edge === 'east' ? cx - 34 : cx;
+			const labelY = ex.edge === 'south' ? cy + 20 : cy - 16;
 			ctx.fillText(
 				`${ex.id.toUpperCase()}${ex.isEmergency ? ' ★' : ''}${closed ? ' CLOSED' : ''}`,
-				ex.edge === 'west' ? cx + 28 : ex.edge === 'east' ? cx - 28 : cx,
+				labelX,
 				labelY
 			);
 			ctx.textAlign = 'start';
 		}
 
-		// Dimensions footer
-		ctx.fillStyle = 'rgba(148, 163, 184, 0.65)';
+		ctx.fillStyle = 'rgba(148, 163, 184, 0.72)';
 		ctx.font = '500 10px JetBrains Mono, monospace';
-		ctx.fillText(`${layout.widthM} m × ${layout.heightM} m  |  Snap: 0.5 m`, ox, oy - 10);
+		ctx.fillText(`${layout.widthM} m × ${layout.heightM} m  |  Snap: 0.5 m`, ox, oy + hPx + 34);
 	}
 
 	function pointerToVenue(e: PointerEvent): { x: number; y: number } {
@@ -300,7 +448,6 @@
 	function handlePointerDown(e: PointerEvent) {
 		const { x, y } = pointerToVenue(e);
 
-		// Check exit click toggle
 		for (const ex of layout.exits) {
 			if (Math.hypot(x - ex.x, y - ex.y) <= Math.max(2.6, ex.widthM * 0.55)) {
 				onToggleExit(ex.id);
@@ -308,7 +455,6 @@
 			}
 		}
 
-		// Check obstacle hit (topmost first)
 		for (let i = layout.obstacles.length - 1; i >= 0; i--) {
 			const obs = layout.obstacles[i];
 			if (x >= obs.x && x <= obs.x + obs.w && y >= obs.y && y <= obs.y + obs.h) {
@@ -326,7 +472,7 @@
 		if (!dragging) return;
 		const { x, y } = pointerToVenue(e);
 		const snap = (v: number) => Math.round(v * 2) / 2;
-		const next = structuredClone(layout);
+		const next = cloneLayout(layout);
 		const obs = next.obstacles.find((o) => o.id === dragging!.id);
 		if (!obs) return;
 		obs.x = Math.max(0.5, Math.min(layout.widthM - obs.w - 0.5, snap(x - dragging.offX)));
@@ -340,13 +486,13 @@
 		try {
 			canvasEl?.releasePointerCapture(e.pointerId);
 		} catch {
-			// ignore if already released
+			// already released
 		}
 	}
 
 	function updateObstacleSize(field: 'w' | 'h', val: number) {
 		if (!selectedObstacle) return;
-		const next = structuredClone(layout);
+		const next = cloneLayout(layout);
 		const target = next.obstacles.find((o) => o.id === selectedObstacle.id);
 		if (!target) return;
 		target[field] = val;
@@ -367,7 +513,6 @@
 	});
 
 	$effect(() => {
-		// Re-rasterize heatmap when data changes
 		void heatmap;
 		void layout.widthM;
 		void layout.heightM;
@@ -396,7 +541,6 @@
 		onpointercancel={handlePointerUp}
 	></canvas>
 
-	<!-- Top-left quick tools -->
 	<div class="toolbar">
 		<button class="tool-btn" onclick={() => onAddObstacle('stall')}>+ Stall</button>
 		<button class="tool-btn" onclick={() => onAddObstacle('heater_tent')}>+ Heater Tent</button>
@@ -407,14 +551,12 @@
 		</label>
 	</div>
 
-	<!-- Legend -->
 	<div class="legend">
 		<span>Low</span>
 		<div class="bar"></div>
 		<span>&gt; 4 ppl/m² Crush</span>
 	</div>
 
-	<!-- Selected item floating inspector -->
 	{#if selectedObstacle}
 		<div class="inspector">
 			<div class="ins-head">
