@@ -5,6 +5,7 @@ namespace object {
         Stall,
         HeaterTent,
         Stage,
-        Barricade
+        Barricade,
+        SittingArea
     };
 }
