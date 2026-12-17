@@ -5,28 +5,42 @@ export const PRESETS: VenueLayout[] = [
 		schemaVersion: 1,
 		id: 'nye-waterfront',
 		name: 'NYE Waterfront Night Market',
-		subtitle: '80m × 50m · 1,200 guests · Post-fireworks icy-rain exit rush',
+		subtitle: '80m × 50m · 1,200 guests · Harbor pier promenade & post-fireworks icy-rain rush',
 		widthM: 80,
 		heightM: 50,
 		obstacles: [
-			{ id: 'stg1', type: 'stage', x: 30, y: 3, w: 20, h: 7, label: 'Main Stage' },
-			{ id: 'st7', type: 'stall', x: 14, y: 7, w: 10, h: 4, label: 'Hot Dumplings' },
-			{ id: 'st6', type: 'stall', x: 56, y: 7, w: 10, h: 4, label: 'North Crepes' },
-			{ id: 'st1', type: 'stall', x: 20, y: 18, w: 12, h: 4.5, label: 'Food Row W' },
-			{ id: 'st2', type: 'stall', x: 20, y: 26, w: 12, h: 4.5, label: 'Cocoa & Cider' },
-			{ id: 'ht1', type: 'heater_tent', x: 39, y: 21, w: 5, h: 5, label: 'Warming Tent' },
-			{ id: 'st3', type: 'stall', x: 50, y: 17, w: 12, h: 4.5, label: 'Food Row E' },
-			{ id: 'st4', type: 'stall', x: 50, y: 25, w: 12, h: 4.5, label: 'Crafts Alley' },
-			{ id: 'st5', type: 'stall', x: 34, y: 35, w: 12, h: 4, label: 'Pier Bakery' },
-			{ id: 'bar1', type: 'barricade', x: 67, y: 19, w: 1.5, h: 11, label: 'Queue Barrier' }
+			// North Waterfront Promenade (fireworks viewing stage + flank kiosks)
+			{ id: 'stg1', type: 'stage', x: 29, y: 2, w: 22, h: 6, label: 'Countdown Stage' },
+			{ id: 'st_n1', type: 'stall', x: 11, y: 5, w: 10, h: 4, label: 'Harbor Ramen' },
+			{ id: 'st_n2', type: 'stall', x: 59, y: 5, w: 10, h: 4, label: 'Alpine Crepes' },
+
+			// West Market Chalet Row (adjacent to icy west pier)
+			{ id: 'st1', type: 'stall', x: 18, y: 16, w: 11, h: 4, label: 'Mulled Wine' },
+			{ id: 'st2', type: 'stall', x: 18, y: 24, w: 11, h: 4, label: 'Hot Pretzels' },
+			{ id: 'st3', type: 'stall', x: 18, y: 32, w: 11, h: 4, label: 'Hot Dumplings' },
+
+			// Central Promenade Warming Gazebo
+			{ id: 'ht1', type: 'heater_tent', x: 37, y: 22, w: 6, h: 6, label: 'Warming Tent' },
+
+			// West Pier Brazier Tent (south-west shelter away from E3 & chalets)
+			{ id: 'ht2', type: 'heater_tent', x: 5, y: 39, w: 5, h: 5, label: 'Pier Brazier' },
+
+			// East Market Chalet Row
+			{ id: 'st4', type: 'stall', x: 51, y: 16, w: 11, h: 4, label: 'Cocoa & Cider' },
+			{ id: 'st5', type: 'stall', x: 51, y: 24, w: 11, h: 4, label: 'Winter Crafts' },
+			{ id: 'st6', type: 'stall', x: 51, y: 32, w: 11, h: 4, label: 'Candied Nuts' },
+
+			// Intentional Bottlenecks (Cedar-legal initially, jams under surge)
+			{ id: 'st7', type: 'stall', x: 33, y: 37, w: 14, h: 4, label: 'Pier Bakery' },
+			{ id: 'bar1', type: 'barricade', x: 68, y: 18, w: 1.5, h: 16, label: 'Ticket Barrier E' }
 		],
 		hazardZones: [
-			{ id: 'ice1', type: 'ice_patch', x: 0, y: 16, w: 20, h: 18, speedMultiplier: 0.55 }
+			{ id: 'ice1', type: 'ice_patch', x: 0, y: 17, w: 17, h: 19, speedMultiplier: 0.55 }
 		],
 		exits: [
-			{ id: 'e1', edge: 'east', x: 80, y: 25, widthM: 6, isEmergency: true },
+			{ id: 'e1', edge: 'east', x: 80, y: 26, widthM: 6, isEmergency: true },
 			{ id: 'e2', edge: 'south', x: 40, y: 50, widthM: 8, isEmergency: false },
-			{ id: 'e3', edge: 'west', x: 0, y: 25, widthM: 5, isEmergency: true }
+			{ id: 'e3', edge: 'west', x: 0, y: 26, widthM: 5.5, isEmergency: true }
 		],
 		scenario: {
 			crowdCount: 1200,
@@ -97,14 +111,20 @@ export const PRESETS: VenueLayout[] = [
 ];
 
 export const NYE_SAFE_FIX_OPS: PatchOp[] = [
-	{ op: 'move_obstacle', id: 'st5', x: 12, y: 39 },
-	{ op: 'move_obstacle', id: 'st2', x: 10, y: 31 },
-	{ op: 'move_obstacle', id: 'st4', x: 54, y: 35 },
-	{ op: 'move_obstacle', id: 'bar1', x: 64, y: 9 }
+	{ op: 'move_obstacle', id: 'st7', x: 15, y: 42 },
+	{ op: 'resize_obstacle', id: 'bar1', w: 1.5, h: 9 },
+	{ op: 'move_obstacle', id: 'bar1', x: 73, y: 5 },
+	{ op: 'move_obstacle', id: 'st1', x: 14, y: 16 },
+	{ op: 'move_obstacle', id: 'st2', x: 14, y: 24 },
+	{ op: 'move_obstacle', id: 'st3', x: 14, y: 32 },
+	{ op: 'move_obstacle', id: 'st4', x: 55, y: 16 },
+	{ op: 'move_obstacle', id: 'st5', x: 55, y: 24 },
+	{ op: 'move_obstacle', id: 'st6', x: 55, y: 32 }
 ];
 
-export function cloneLayout(layout: VenueLayout): VenueLayout {
-	return structuredClone(layout);
+/** Safe deep clone for Svelte 5 $state Proxy objects (plain JSON data only). */
+export function cloneLayout<T = VenueLayout>(value: T): T {
+	return JSON.parse(JSON.stringify(value)) as T;
 }
 
 export function getPresetById(id: string): VenueLayout {
