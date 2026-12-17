@@ -1,63 +1,106 @@
 #include "WebSocketServer.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <deque>
 #include <iostream>
+#include <thread>
 #include <utility>
+#include <vector>
 
 namespace networking {
     class WebSocketServer::Session : public std::enable_shared_from_this<WebSocketServer::Session> {
     public:
         Session(tcp::socket socket, WebSocketServer& server)
-            : ws(std::move(socket)), server(server) {}
+            : strand(asio::make_strand(server.ioContext)),
+              ws(std::move(socket)),
+              server(server) {}
 
         void start() {
-            ws.set_option(websocket::stream_base::timeout::suggested(beast::role_type::server));
             auto self = shared_from_this();
-            ws.async_accept([self](beast::error_code error) {
-                if (error) {
-                    self->server.removeSession(self);
-                    return;
-                }
-                std::cout << "WebSocket client connected\n";
-                self->send(self->server.controller.snapshotMessage());
-                self->doRead();
+            asio::post(strand, [self]() { self->doStart(); });
+        }
+
+        void send(SharedMessage message) {
+            auto self = shared_from_this();
+            asio::post(strand, [self, message = std::move(message)]() mutable {
+                self->enqueue(std::move(message));
             });
         }
 
-        void send(std::string message) {
-            writeQueue.push_back(std::move(message));
-            if (writing) return;
-            doWrite();
-        }
-
     private:
+        static constexpr std::size_t maxQueuedMessages = 256;
+
+        asio::strand<asio::io_context::executor_type> strand;
         websocket::stream<beast::tcp_stream> ws;
         beast::flat_buffer buffer;
-        std::deque<std::string> writeQueue;
+        std::deque<SharedMessage> writeQueue;
         bool writing = false;
+        bool closed = false;
         WebSocketServer& server;
+
+        void doStart() {
+            try {
+                ws.set_option(websocket::stream_base::timeout::suggested(beast::role_type::server));
+            } catch (const beast::system_error&) {
+                close();
+                return;
+            }
+            beast::error_code error;
+            beast::get_lowest_layer(ws).socket().set_option(tcp::no_delay(true), error);
+
+            auto self = shared_from_this();
+            ws.async_accept(asio::bind_executor(strand, [self](beast::error_code acceptError) {
+                if (acceptError) {
+                    self->close();
+                    return;
+                }
+                std::cout << "WebSocket client connected\n";
+                asio::post(self->server.stateStrand, [self]() {
+                    auto payload = std::make_shared<const std::string>(
+                        self->server.controller.snapshotMessage());
+                    self->send(std::move(payload));
+                });
+                self->doRead();
+            }));
+        }
 
         void doRead() {
             buffer.consume(buffer.size());
             auto self = shared_from_this();
-            ws.async_read(buffer, [self](beast::error_code error, std::size_t) {
-                if (error) {
-                    self->server.removeSession(self);
-                    return;
-                }
+            ws.async_read(buffer, asio::bind_executor(strand,
+                [self](beast::error_code error, std::size_t) {
+                    if (error) {
+                        self->close();
+                        return;
+                    }
 
-                const std::string message = beast::buffers_to_string(self->buffer.data());
-                SimulationController::Response response =
-                    self->server.controller.handleMessage(message);
-                if (!response.toAll.empty()) {
-                    self->server.broadcast(response.toAll);
-                }
-                if (!response.toSender.empty()) {
-                    self->send(response.toSender);
-                }
-                self->doRead();
-            });
+                    std::string message = beast::buffers_to_string(self->buffer.data());
+                    asio::post(self->server.stateStrand,
+                        [self, message = std::move(message)]() mutable {
+                            if (self->closed) return;
+                            SimulationController::Response response =
+                                self->server.controller.handleMessage(message);
+                            if (!response.toAll.empty()) {
+                                self->server.broadcast(std::move(response.toAll));
+                            }
+                            if (!response.toSender.empty()) {
+                                self->send(std::make_shared<const std::string>(
+                                    std::move(response.toSender)));
+                            }
+                        });
+                    self->doRead();
+                }));
+        }
+
+        void enqueue(SharedMessage message) {
+            if (closed) return;
+            if (writeQueue.size() >= maxQueuedMessages) {
+                close();
+                return;
+            }
+            writeQueue.push_back(std::move(message));
+            if (!writing) doWrite();
         }
 
         void doWrite() {
@@ -68,20 +111,33 @@ namespace networking {
             writing = true;
             ws.text(true);
             auto self = shared_from_this();
-            ws.async_write(asio::buffer(writeQueue.front()),
-                [self](beast::error_code error, std::size_t) {
-                    if (error) {
-                        self->server.removeSession(self);
-                        return;
-                    }
-                    self->writeQueue.pop_front();
-                    self->doWrite();
-                });
+            ws.async_write(asio::buffer(*writeQueue.front()),
+                asio::bind_executor(strand,
+                    [self](beast::error_code error, std::size_t) {
+                        if (error) {
+                            self->close();
+                            return;
+                        }
+                        self->writeQueue.pop_front();
+                        self->doWrite();
+                    }));
+        }
+
+        void close() {
+            if (closed) return;
+            closed = true;
+            beast::error_code error;
+            beast::get_lowest_layer(ws).socket().shutdown(tcp::socket::shutdown_both, error);
+            beast::get_lowest_layer(ws).socket().close(error);
+            server.removeSession(shared_from_this());
         }
     };
 
     WebSocketServer::WebSocketServer(std::uint16_t port)
-        : acceptor(ioContext), tickTimer(ioContext) {
+        : stateStrand(asio::make_strand(ioContext)),
+          acceptor(ioContext),
+          tickTimer(ioContext),
+          lastTick(std::chrono::steady_clock::now()) {
         const tcp::endpoint endpoint(tcp::v4(), port);
         acceptor.open(endpoint.protocol());
         acceptor.set_option(asio::socket_base::reuse_address(true));
@@ -91,17 +147,30 @@ namespace networking {
 
     void WebSocketServer::run() {
         doAccept();
+        lastTick = std::chrono::steady_clock::now();
         startTick();
         std::cout << "WebSocket server listening on port "
                   << acceptor.local_endpoint().port() << '\n';
+
+        const unsigned hardware = std::thread::hardware_concurrency();
+        const unsigned threadCount = std::max(1u, std::min(4u, hardware ? hardware : 1u));
+        std::vector<std::thread> workers;
+        workers.reserve(threadCount > 0 ? threadCount - 1 : 0);
+        for (unsigned i = 1; i < threadCount; ++i) {
+            workers.emplace_back([this]() { ioContext.run(); });
+        }
         ioContext.run();
+        for (auto& worker : workers) worker.join();
     }
 
     void WebSocketServer::doAccept() {
         acceptor.async_accept([this](beast::error_code error, tcp::socket socket) {
             if (!error) {
                 auto session = std::make_shared<Session>(std::move(socket), *this);
-                sessions.insert(session);
+                {
+                    std::lock_guard<std::mutex> lock(sessionsMutex);
+                    sessions.insert(session);
+                }
                 session->start();
             }
             doAccept();
@@ -109,22 +178,35 @@ namespace networking {
     }
 
     void WebSocketServer::startTick() {
-        tickTimer.expires_after(std::chrono::milliseconds(50));
-        tickTimer.async_wait([this](beast::error_code error) {
-            if (error) return;
-            const std::string message = controller.tick(0.05f);
-            if (!message.empty()) broadcast(message);
-            startTick();
-        });
+        tickTimer.expires_after(std::chrono::milliseconds(100));
+        tickTimer.async_wait(asio::bind_executor(stateStrand,
+            [this](beast::error_code error) {
+                if (error) return;
+
+                const auto now = std::chrono::steady_clock::now();
+                const float dt = std::chrono::duration<float>(now - lastTick).count();
+                lastTick = now;
+
+                const std::string message = controller.tick(dt);
+                if (!message.empty()) broadcast(message);
+                startTick();
+            }));
     }
 
-    void WebSocketServer::broadcast(const std::string& message) {
-        for (const auto& session : sessions) {
-            session->send(message);
+    void WebSocketServer::broadcast(std::string message) {
+        auto payload = std::make_shared<const std::string>(std::move(message));
+        std::vector<std::shared_ptr<Session>> targets;
+        {
+            std::lock_guard<std::mutex> lock(sessionsMutex);
+            targets.assign(sessions.begin(), sessions.end());
+        }
+        for (const auto& session : targets) {
+            session->send(payload);
         }
     }
 
     void WebSocketServer::removeSession(const std::shared_ptr<Session>& session) {
+        std::lock_guard<std::mutex> lock(sessionsMutex);
         sessions.erase(session);
     }
 }

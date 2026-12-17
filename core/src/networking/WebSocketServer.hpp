@@ -2,8 +2,10 @@
 
 #include <boost/asio.hpp>
 #include <boost/beast.hpp>
+#include <chrono>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
 
@@ -14,6 +16,7 @@ namespace networking {
     namespace beast = boost::beast;
     namespace websocket = beast::websocket;
     using tcp = asio::ip::tcp;
+    using SharedMessage = std::shared_ptr<const std::string>;
 
     class WebSocketServer {
     public:
@@ -24,14 +27,17 @@ namespace networking {
         class Session;
 
         asio::io_context ioContext;
+        asio::strand<asio::io_context::executor_type> stateStrand;
         tcp::acceptor acceptor;
         asio::steady_timer tickTimer;
+        std::chrono::steady_clock::time_point lastTick;
         SimulationController controller;
+        std::mutex sessionsMutex;
         std::set<std::shared_ptr<Session>> sessions;
 
         void doAccept();
         void startTick();
-        void broadcast(const std::string& message);
+        void broadcast(std::string message);
         void removeSession(const std::shared_ptr<Session>& session);
     };
 }

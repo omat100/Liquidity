@@ -163,6 +163,7 @@ namespace networking {
 
     std::string SimulationController::tick(float dt) {
         if (simulationStatus != "running") return "";
+        if (ai::CrowdManager::getInstance().getPeople().empty()) return "";
 
         ai::CrowdManager::getInstance().update(dt);
         ++tickCount;
