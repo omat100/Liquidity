@@ -22,11 +22,8 @@ namespace ai{
         people.erase(people.begin() + index);
         return person;
     }
-    void CrowdManager::assignRandomShop(size_t index, const navigation::Road& road) {
-        if (index >= people.size() || !people[index]) return;
-
-        object::Building* building = ShopManager::getInstance().getRandomShop();
-        if (!building) return;
+    void CrowdManager::assignShop(size_t index, object::Building* building, const navigation::Road& road) {
+        if (index >= people.size() || !people[index] || !building) return;
 
         object::People* person = people[index].get();
         navigation::Navigation navigation(road);
@@ -47,6 +44,11 @@ namespace ai{
 
         route.push_back(building->getPosition());
         person->assignBuilding(building, std::move(route));
+    }
+    void CrowdManager::assignRandomShop(size_t index, const navigation::Road& road) {
+        object::Building* building = ShopManager::getInstance().getRandomShop();
+        if (!building) return;
+        assignShop(index, building, road);
     }
     void CrowdManager::assignRandomShops(const navigation::Road& road) {
         for (size_t i = 0; i < people.size(); ++i) {

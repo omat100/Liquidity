@@ -24,5 +24,14 @@ namespace ai {
         }
         return false;
     }
+    bool ShopManager::removeShop(const object::Building* building) {
+        for (auto it = shops.begin(); it != shops.end(); ++it) {
+            if (it->get() == building) {
+                shops.erase(it);
+                return true;
+            }
+        }
+        return false;
+    }
     void ShopManager::reset() { shops.clear(); }
 }

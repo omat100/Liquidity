@@ -25,6 +25,9 @@ namespace navigation {
     public:
         void addNode(math::Vector2 position);
         void addEdge(size_t from, size_t to);
+        bool removeNode(size_t id);
+        bool removeEdge(size_t from, size_t to);
+        void clear();
 
         const std::vector<Node>& getNodes() const;
         const std::vector<Edge>& getEdges() const;

@@ -7,6 +7,7 @@
 #include "../objects/People.hpp"
 
 namespace navigation { class Road; }
+namespace object { class Building; }
 
 namespace ai {
     // this is a singleton class
@@ -27,6 +28,8 @@ namespace ai {
             size_t getTotalPeople();
             void reset();
             std::unique_ptr<object::People> transferPerson(size_t index);
+            const std::vector<std::unique_ptr<object::People>>& getPeople() const { return people; }
+            void assignShop(size_t index, object::Building* building, const navigation::Road& road);
             void assignRandomShop(size_t index, const navigation::Road& road);
             void assignRandomShops(const navigation::Road& road);
             void update(float dt);

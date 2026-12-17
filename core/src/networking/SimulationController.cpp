@@ -1,0 +1,464 @@
+#include "SimulationController.hpp"
+
+#include "../AI/CrowdManager.hpp"
+#include "../AI/ShopManager.hpp"
+#include "../objects/Building.hpp"
+#include "../objects/People.hpp"
+
+#include <exception>
+#include <memory>
+
+namespace networking {
+    namespace {
+        double numberOr(const boost::json::object& object, const char* key, double fallback) {
+            auto it = object.find(key);
+            if (it == object.end()) return fallback;
+            const auto& value = it->value();
+            if (value.is_double()) return value.as_double();
+            if (value.is_int64()) return static_cast<double>(value.as_int64());
+            if (value.is_uint64()) return static_cast<double>(value.as_uint64());
+            return fallback;
+        }
+
+        std::string stringOr(const boost::json::object& object, const char* key, const std::string& fallback = "") {
+            auto it = object.find(key);
+            if (it == object.end() || !it->value().is_string()) return fallback;
+            return std::string(it->value().as_string().c_str());
+        }
+    }
+
+    std::string SimulationController::snapshotMessage() {
+        boost::json::object message;
+        message["type"] = "state.snapshot";
+        message["seq"] = seq;
+        message["state"] = snapshot();
+        return boost::json::serialize(message);
+    }
+
+    SimulationController::Response SimulationController::error(const std::string& requestId, const std::string& message) const {
+        boost::json::object response;
+        response["type"] = "error";
+        response["message"] = message;
+        if (!requestId.empty()) response["requestId"] = requestId;
+        return {boost::json::serialize(response), ""};
+    }
+
+    SimulationController::Response SimulationController::updated(const std::string& event, const std::string& requestId) {
+        ++seq;
+        boost::json::object message;
+        message["type"] = "state.updated";
+        message["seq"] = seq;
+        message["event"] = event;
+        message["state"] = snapshot();
+        if (!requestId.empty()) message["requestId"] = requestId;
+        return {"", boost::json::serialize(message)};
+    }
+
+    boost::json::array SimulationController::usersJson() const {
+        boost::json::array users;
+        const auto& people = ai::CrowdManager::getInstance().getPeople();
+
+        for (const auto& personPtr : people) {
+            if (!personPtr) continue;
+            const object::People* person = personPtr.get();
+            const object::People* lookupKey = person;
+            auto idIt = userIds.find(const_cast<object::People*>(lookupKey));
+
+            boost::json::object entry;
+            entry["id"] = idIt != userIds.end() ? idIt->second : std::string("unknown");
+            entry["x"] = person->getPosition().x;
+            entry["y"] = person->getPosition().y;
+
+            object::Building* target = person->getTarget();
+            if (target) {
+                auto buildingIt = buildings.find(target);
+                if (buildingIt != buildings.end()) {
+                    entry["targetBuildingId"] = buildingIt->second.id;
+                } else {
+                    entry["targetBuildingId"] = nullptr;
+                }
+                entry["state"] = person->hasArrived() ? "arrived" : "moving";
+            } else {
+                entry["targetBuildingId"] = nullptr;
+                entry["state"] = "idle";
+            }
+            users.push_back(std::move(entry));
+        }
+        return users;
+    }
+
+    boost::json::object SimulationController::snapshot() const {
+        boost::json::object state;
+        state["users"] = usersJson();
+
+        boost::json::object roadObject;
+        boost::json::array nodes;
+        for (const auto& node : road.getNodes()) {
+            boost::json::object entry;
+            entry["id"] = node.id;
+            entry["x"] = node.position.x;
+            entry["y"] = node.position.y;
+            nodes.push_back(std::move(entry));
+        }
+        boost::json::array edges;
+        for (const auto& edge : road.getEdges()) {
+            boost::json::object entry;
+            entry["from"] = edge.from;
+            entry["to"] = edge.to;
+            entry["distance"] = edge.distance;
+            edges.push_back(std::move(entry));
+        }
+        roadObject["nodes"] = std::move(nodes);
+        roadObject["edges"] = std::move(edges);
+        state["road"] = std::move(roadObject);
+
+        boost::json::array buildingArray;
+        for (const auto& pair : buildings) {
+            const BuildingInfo& info = pair.second;
+            boost::json::object entry;
+            entry["id"] = info.id;
+            entry["buildingType"] = info.buildingType;
+            entry["size"] = info.size;
+            entry["label"] = info.label;
+            entry["x"] = info.building->getPosition().x;
+            entry["y"] = info.building->getPosition().y;
+            buildingArray.push_back(std::move(entry));
+        }
+        state["buildings"] = std::move(buildingArray);
+
+        boost::json::array pathArray;
+        for (const auto& path : paths) {
+            boost::json::object entry;
+            entry["id"] = path.id;
+            entry["kind"] = "Path";
+            entry["x1"] = path.x1;
+            entry["z1"] = path.z1;
+            entry["x2"] = path.x2;
+            entry["z2"] = path.z2;
+            entry["widthM"] = path.widthM;
+            pathArray.push_back(std::move(entry));
+        }
+        state["paths"] = std::move(pathArray);
+
+        boost::json::array areaArray;
+        for (const auto& area : openAreas) {
+            boost::json::object entry;
+            entry["id"] = area.id;
+            entry["kind"] = "OpenArea";
+            entry["x"] = area.x;
+            entry["z"] = area.z;
+            entry["widthM"] = area.widthM;
+            entry["lengthM"] = area.lengthM;
+            areaArray.push_back(std::move(entry));
+        }
+        state["openAreas"] = std::move(areaArray);
+
+        boost::json::object simulation;
+        simulation["status"] = simulationStatus;
+        simulation["tick"] = tickCount;
+        state["simulation"] = std::move(simulation);
+
+        return state;
+    }
+
+    std::string SimulationController::tick(float dt) {
+        if (simulationStatus != "running") return "";
+
+        ai::CrowdManager::getInstance().update(dt);
+        ++tickCount;
+        ++seq;
+
+        boost::json::object message;
+        message["type"] = "simulation.tick";
+        message["seq"] = seq;
+        message["tick"] = tickCount;
+        message["users"] = usersJson();
+        return boost::json::serialize(message);
+    }
+
+    SimulationController::Response SimulationController::handleMessage(const std::string& text) {
+        std::string requestId;
+        try {
+            boost::json::value parsed = boost::json::parse(text);
+            if (!parsed.is_object()) return error("", "Message must be a JSON object");
+            const auto& message = parsed.as_object();
+
+            auto typeIt = message.find("type");
+            if (typeIt == message.end() || !typeIt->value().is_string()) {
+                return error("", "Missing message type");
+            }
+            const std::string type(typeIt->value().as_string().c_str());
+
+            auto requestIt = message.find("requestId");
+            if (requestIt != message.end() && requestIt->value().is_string()) {
+                requestId = std::string(requestIt->value().as_string().c_str());
+            }
+
+            const boost::json::object* payload = nullptr;
+            auto payloadIt = message.find("payload");
+            if (payloadIt != message.end() && payloadIt->value().is_object()) {
+                payload = &payloadIt->value().as_object();
+            }
+
+            if (type == "state.get") {
+                return {snapshotMessage(), ""};
+            }
+            if (type == "ping") {
+                boost::json::object pong;
+                pong["type"] = "pong";
+                if (!requestId.empty()) pong["requestId"] = requestId;
+                return {boost::json::serialize(pong), ""};
+            }
+            if (type == "road.clear") {
+                road.clear();
+                return updated("road.clear", requestId);
+            }
+            if (type == "simulation.start") {
+                simulationStatus = "running";
+                return updated("simulation.start", requestId);
+            }
+            if (type == "simulation.pause") {
+                simulationStatus = "paused";
+                return updated("simulation.pause", requestId);
+            }
+            if (type == "simulation.reset") {
+                ai::CrowdManager::getInstance().reset();
+                userIds.clear();
+                userById.clear();
+                simulationStatus = "idle";
+                tickCount = 0;
+                return updated("simulation.reset", requestId);
+            }
+
+            if (!payload) return error(requestId, "Missing payload object");
+
+            if (type == "user.add") {
+                std::string id = stringOr(*payload, "id");
+                if (id.empty()) id = "user-" + std::to_string(nextUserId++);
+                else if (userById.count(id)) return error(requestId, "User id already exists");
+
+                const double x = numberOr(*payload, "x", 0.0);
+                const double y = numberOr(*payload, "y", 0.0);
+                auto person = std::make_unique<object::People>(
+                    math::Transform{{static_cast<float>(x), static_cast<float>(y)}, {0.0f, 0.0f}});
+                object::People* pointer = person.get();
+                ai::CrowdManager::getInstance().addPerson(std::move(person));
+                userIds[pointer] = id;
+                userById[id] = pointer;
+                return updated("user.add", requestId);
+            }
+
+            if (type == "user.update") {
+                const std::string id = stringOr(*payload, "userId", stringOr(*payload, "id"));
+                auto it = userById.find(id);
+                if (it == userById.end()) return error(requestId, "User not found");
+                object::People* person = it->second;
+                const auto& people = ai::CrowdManager::getInstance().getPeople();
+                bool found = false;
+                for (const auto& entry : people) {
+                    if (entry.get() == person) { found = true; break; }
+                }
+                if (!found) return error(requestId, "User is not in the crowd");
+                math::Vector2 position = person->getPosition();
+                if (payload->contains("x")) position.x = static_cast<float>(numberOr(*payload, "x", position.x));
+                if (payload->contains("y")) position.y = static_cast<float>(numberOr(*payload, "y", position.y));
+                person->setPosition(position);
+                return updated("user.update", requestId);
+            }
+
+            if (type == "user.remove") {
+                const std::string id = stringOr(*payload, "userId", stringOr(*payload, "id"));
+                auto it = userById.find(id);
+                if (it == userById.end()) return error(requestId, "User not found");
+                object::People* person = it->second;
+                const auto& people = ai::CrowdManager::getInstance().getPeople();
+                size_t index = people.size();
+                for (size_t i = 0; i < people.size(); ++i) {
+                    if (people[i].get() == person) { index = i; break; }
+                }
+                if (index == people.size()) return error(requestId, "User is not in the crowd");
+                ai::CrowdManager::getInstance().transferPerson(index);
+                userIds.erase(person);
+                userById.erase(it);
+                return updated("user.remove", requestId);
+            }
+
+            if (type == "user.assignShop") {
+                const std::string id = stringOr(*payload, "userId", stringOr(*payload, "id"));
+                auto userIt = userById.find(id);
+                if (userIt == userById.end()) return error(requestId, "User not found");
+                object::People* person = userIt->second;
+                const auto& people = ai::CrowdManager::getInstance().getPeople();
+                size_t index = people.size();
+                for (size_t i = 0; i < people.size(); ++i) {
+                    if (people[i].get() == person) { index = i; break; }
+                }
+                if (index == people.size()) return error(requestId, "User is not in the crowd");
+
+                const std::string buildingId = stringOr(*payload, "buildingId");
+                if (!buildingId.empty()) {
+                    auto buildingIt = buildingById.find(buildingId);
+                    if (buildingIt == buildingById.end()) return error(requestId, "Building not found");
+                    ai::CrowdManager::getInstance().assignShop(index, buildingIt->second, road);
+                } else {
+                    if (ai::ShopManager::getInstance().getTotalShops() == 0) {
+                        return error(requestId, "No buildings available");
+                    }
+                    ai::CrowdManager::getInstance().assignRandomShop(index, road);
+                }
+                return updated("user.assignShop", requestId);
+            }
+
+            if (type == "road.addNode") {
+                road.addNode({static_cast<float>(numberOr(*payload, "x", 0.0)),
+                              static_cast<float>(numberOr(*payload, "y", 0.0))});
+                return updated("road.addNode", requestId);
+            }
+
+            if (type == "road.addEdge") {
+                const double fromValue = numberOr(*payload, "from", -1.0);
+                const double toValue = numberOr(*payload, "to", -1.0);
+                if (fromValue < 0 || toValue < 0) return error(requestId, "Invalid edge nodes");
+                const size_t from = static_cast<size_t>(fromValue);
+                const size_t to = static_cast<size_t>(toValue);
+                if (from >= road.getNodes().size() || to >= road.getNodes().size()) {
+                    return error(requestId, "Edge node out of range");
+                }
+                road.addEdge(from, to);
+                return updated("road.addEdge", requestId);
+            }
+
+            if (type == "road.removeEdge") {
+                const size_t from = static_cast<size_t>(numberOr(*payload, "from", -1.0));
+                const size_t to = static_cast<size_t>(numberOr(*payload, "to", -1.0));
+                if (!road.removeEdge(from, to)) return error(requestId, "Edge not found");
+                return updated("road.removeEdge", requestId);
+            }
+
+            if (type == "road.removeNode") {
+                const size_t id = static_cast<size_t>(numberOr(*payload, "id", -1.0));
+                if (!road.removeNode(id)) return error(requestId, "Node not found");
+                return updated("road.removeNode", requestId);
+            }
+
+            if (type == "building.add") {
+                std::string id = stringOr(*payload, "id");
+                if (id.empty()) id = "building-" + std::to_string(nextBuildingId++);
+                else if (buildingById.count(id)) return error(requestId, "Building id already exists");
+
+                const std::string typeName = stringOr(*payload, "buildingType", stringOr(*payload, "type", "Stall"));
+                object::BuildingType buildingType = object::BuildingType::Stall;
+                if (typeName == "Stall" || typeName == "stall") buildingType = object::BuildingType::Stall;
+                else if (typeName == "HeaterTent" || typeName == "heater_tent") buildingType = object::BuildingType::HeaterTent;
+                else if (typeName == "Stage" || typeName == "stage") buildingType = object::BuildingType::Stage;
+                else return error(requestId, "Invalid building type");
+
+                const double x = numberOr(*payload, "x", 0.0);
+                const double y = numberOr(*payload, "y", 0.0);
+                auto building = std::make_unique<object::Building>(
+                    buildingType,
+                    math::Transform{{static_cast<float>(x), static_cast<float>(y)}, {0.0f, 0.0f}});
+                object::Building* pointer = building.get();
+                ai::ShopManager::getInstance().addShop(std::move(building));
+
+                BuildingInfo info;
+                info.id = id;
+                info.buildingType = typeName;
+                info.size = stringOr(*payload, "size", "medium");
+                info.label = stringOr(*payload, "label", stringOr(*payload, "name", "Building"));
+                info.building = pointer;
+                buildings[pointer] = info;
+                buildingById[id] = pointer;
+                return updated("building.add", requestId);
+            }
+
+            if (type == "building.update") {
+                const std::string id = stringOr(*payload, "id");
+                auto buildingIt = buildingById.find(id);
+                if (buildingIt == buildingById.end()) return error(requestId, "Building not found");
+                object::Building* building = buildingIt->second;
+                BuildingInfo& info = buildings[building];
+
+                math::Vector2 position = building->getPosition();
+                if (payload->contains("x") || payload->contains("y")) {
+                    position.x = static_cast<float>(numberOr(*payload, "x", position.x));
+                    position.y = static_cast<float>(numberOr(*payload, "y", position.y));
+                    building->setPosition(position);
+                }
+                if (payload->contains("label")) info.label = stringOr(*payload, "label", info.label);
+                if (payload->contains("size")) info.size = stringOr(*payload, "size", info.size);
+                return updated("building.update", requestId);
+            }
+
+            if (type == "building.remove") {
+                const std::string id = stringOr(*payload, "id");
+                auto buildingIt = buildingById.find(id);
+                if (buildingIt == buildingById.end()) return error(requestId, "Building not found");
+                object::Building* building = buildingIt->second;
+                ai::ShopManager::getInstance().removeShop(building);
+                buildings.erase(building);
+                buildingById.erase(buildingIt);
+                return updated("building.remove", requestId);
+            }
+
+            if (type == "path.add") {
+                PathInfo path;
+                path.id = stringOr(*payload, "id");
+                if (path.id.empty()) path.id = "path-" + std::to_string(nextPathId++);
+                path.x1 = static_cast<float>(numberOr(*payload, "x1", 0.0));
+                path.z1 = static_cast<float>(numberOr(*payload, "z1", 0.0));
+                path.x2 = static_cast<float>(numberOr(*payload, "x2", 0.0));
+                path.z2 = static_cast<float>(numberOr(*payload, "z2", 0.0));
+                path.widthM = static_cast<float>(numberOr(*payload, "widthM", 2.5));
+                paths.push_back(path);
+                return updated("path.add", requestId);
+            }
+
+            if (type == "path.remove") {
+                const std::string id = stringOr(*payload, "id");
+                for (auto it = paths.begin(); it != paths.end(); ++it) {
+                    if (it->id == id) {
+                        paths.erase(it);
+                        return updated("path.remove", requestId);
+                    }
+                }
+                return error(requestId, "Path not found");
+            }
+
+            if (type == "openArea.add") {
+                OpenAreaInfo area;
+                area.id = stringOr(*payload, "id");
+                if (area.id.empty()) area.id = "open-" + std::to_string(nextOpenAreaId++);
+                area.x = static_cast<float>(numberOr(*payload, "x", 0.0));
+                area.z = static_cast<float>(numberOr(*payload, "z", 0.0));
+                area.widthM = static_cast<float>(numberOr(*payload, "widthM", 1.0));
+                area.lengthM = static_cast<float>(numberOr(*payload, "lengthM", 1.0));
+                openAreas.push_back(area);
+                return updated("openArea.add", requestId);
+            }
+
+            if (type == "openArea.remove" || type == "zone.remove") {
+                const std::string id = stringOr(*payload, "id");
+                for (auto it = openAreas.begin(); it != openAreas.end(); ++it) {
+                    if (it->id == id) {
+                        openAreas.erase(it);
+                        return updated("openArea.remove", requestId);
+                    }
+                }
+                if (type == "zone.remove") {
+                    for (auto it = paths.begin(); it != paths.end(); ++it) {
+                        if (it->id == id) {
+                            paths.erase(it);
+                            return updated("path.remove", requestId);
+                        }
+                    }
+                }
+                return error(requestId, "Zone not found");
+            }
+
+            return error(requestId, "Unknown message type: " + type);
+        } catch (const std::exception& exception) {
+            return error(requestId, std::string("Invalid message: ") + exception.what());
+        }
+    }
+}

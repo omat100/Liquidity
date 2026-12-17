@@ -1,0 +1,68 @@
+#pragma once
+
+#include <boost/json.hpp>
+#include <cstdint>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "../navigation/Road.hpp"
+
+namespace object {
+    class Building;
+    class People;
+}
+
+namespace networking {
+    class SimulationController {
+    public:
+        struct Response {
+            std::string toSender;
+            std::string toAll;
+        };
+
+        Response handleMessage(const std::string& text);
+        std::string tick(float dt);
+        std::string snapshotMessage();
+
+    private:
+        struct BuildingInfo {
+            std::string id;
+            std::string buildingType;
+            std::string size;
+            std::string label;
+            object::Building* building = nullptr;
+        };
+
+        struct PathInfo {
+            std::string id;
+            float x1, z1, x2, z2, widthM;
+        };
+
+        struct OpenAreaInfo {
+            std::string id;
+            float x, z, widthM, lengthM;
+        };
+
+        navigation::Road road;
+        std::unordered_map<object::Building*, BuildingInfo> buildings;
+        std::unordered_map<std::string, object::Building*> buildingById;
+        std::unordered_map<object::People*, std::string> userIds;
+        std::unordered_map<std::string, object::People*> userById;
+        std::vector<PathInfo> paths;
+        std::vector<OpenAreaInfo> openAreas;
+
+        std::string simulationStatus = "idle";
+        std::uint64_t tickCount = 0;
+        std::uint64_t seq = 0;
+        std::uint64_t nextUserId = 1;
+        std::uint64_t nextBuildingId = 1;
+        std::uint64_t nextPathId = 1;
+        std::uint64_t nextOpenAreaId = 1;
+
+        boost::json::object snapshot() const;
+        boost::json::array usersJson() const;
+        Response error(const std::string& requestId, const std::string& message) const;
+        Response updated(const std::string& event, const std::string& requestId);
+    };
+}
