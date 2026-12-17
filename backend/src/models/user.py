@@ -1,15 +1,18 @@
-from mongoengine import (
-    Document,
-    StringField,
-    DateTimeField,
-    ReferenceField,
-    EmailField
-)
 from datetime import datetime, timezone
 
+from mongoengine import (
+    DateTimeField,
+    Document,
+    EmailField,
+    ObjectIdField,
+    ReferenceField,
+    StringField,
+)
 
+ROLES = ("OWNER", "ADMIN", "MANAGER", "ANALYST")
 class User(Document):
-    ROLES = ("OWNER", "ADMIN", "MANAGER", "ANALYST")
+
+    user_id = ObjectIdField(primary_key=True, db_field="_id")
 
     business_id = ReferenceField(
         "Business",

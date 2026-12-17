@@ -2,9 +2,10 @@ import re
 
 from flask import Blueprint, request
 from flask_bcrypt import Bcrypt
-from flask_jwt_extended import create_access_token
+from flask_jwt_extended import create_access_token, get_jwt_identity
 
-from ..models import Business, User, BUSINESS_TYPES
+from ..models import BUSINESS_TYPES, ROLES, Business, User
+from ..utils.permissions import role_required
 
 auth_bp = Blueprint("auth", __name__, url_prefix="/api/auth")
 
@@ -41,8 +42,8 @@ def login():
 
 # This is like the new user
 # Who is trying to register his company and himselg
-@auth_bp.post("/register")
-def register():
+@auth_bp.post("/create")
+def create():
     data = request.get_json(silent=True) or {}
 
     if not data:
@@ -73,13 +74,6 @@ def register():
     if business_type not in BUSINESS_TYPES:
         return {"status": False, "message": "This is not a valid business type"}, 404
 
-    user = User(
-        email=email,
-        name=name,
-        password=password,
-        role="OWNER"
-    )
-    user.save()
     business = Business(
         name = bname,
         email=email,
@@ -88,5 +82,56 @@ def register():
         currency=currency
     )
     business.save()
+    user = User(
+        business_id=business,
+        email=email,
+        name=name,
+        password=bcrypt.generate_password_hash(password).decode("utf-8"),
+        role="OWNER"
+    )
+    user.save()
 
     return {"status": True, "message":"account created"}, 200
+
+@auth_bp.post("/register")
+@role_required("OWNER")
+def register():
+    _owner = get_jwt_identity()
+    if _owner is None: return {"status":False, "message": "Login for this"}, 403
+    data = request.get_json(silent=True) or {}
+    name = data.get("name")
+    email = data.get("email")
+    password = data.get("password")
+    role = data.get("role")
+
+    if not name: return {"status": False, "message": "name field is missing"}, 403
+    if not email: return {"status": False, "message": "email field is missing"}, 403
+    if not password: return {"status": False, "message": "password field is missing"}, 403
+    if not role: return {"status": False, "message": "role field is missing"}, 403
+
+    pattern = r"^[A-Za-z0-9._%+-]+@[\w-]+(?:\.[\w-]+)+$"
+
+    if not re.match(pattern, email):
+        return {"status": False, "message": "Enter a valid email"}, 400
+
+    if User.objects(email=email).first():
+        return {"status": False, "message": "The user with this email already exists"}, 403
+
+    if role not in ROLES:
+        return {"status": False, "message": f"roles should be {[role for i in ROLES]}"}, 403
+
+    owner = User.objects(user_id=_owner, role="OWNER").first()
+    if not owner: return {"status": False, "message": "There aint no owner"}, 403
+
+    user = User(
+        business_id=owner.business_id,
+        name=name,
+        email=email,
+        password=bcrypt.generate_password_hash(password).decode("utf-8"),
+        role=role
+    )
+
+    return {
+        "status": True,
+        "message": "Account created successfully"
+    }, 201
