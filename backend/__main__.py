@@ -40,5 +40,5 @@ if os.getenv("DB_URI") and os.getenv("JWT_SECRET_KEY"):
     app.register_blueprint(auth_bp)
 
 if __name__ == "__main__":
-    port = int(os.getenv("PORT", "6050"))
+    port = int(os.getenv("PORT", "6051"))
     app.run(host="0.0.0.0", port=port, debug=True)
