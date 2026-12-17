@@ -65,12 +65,16 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
+The repository includes a local `.env` with development defaults. Copy `.env.example` when setting up a fresh checkout. MongoDB-backed authentication is optional; leave `DB_URI` and `JWT_SECRET_KEY` empty to keep it disabled. To enable it, set both to a MongoDB connection URI and a long random signing key.
+
 ### 2. Install Frontend Dependencies
 
 ```bash
 cd frontend
 npm install
 ```
+
+The frontend includes `frontend/.env` for local development. For a fresh checkout, copy `frontend/.env.example`; set `VITE_API_BASE_URL` to the backend origin (for example `http://localhost:6050`). The backend's `CORS_ORIGINS` must include the frontend origin.
 
 ## How to Start the Backend
 
@@ -80,9 +84,9 @@ From the repository root (with your virtual environment activated):
 python -m backend
 ```
 
-The simulation server starts on `http://localhost:6050`.
+The simulation server starts on `http://localhost:6050`. Check the connection at `http://localhost:6050/api/simulation/health`.
 
-- To run in **AWS mode**, deploy the backend to AWS (or set `EXECUTION_BACKEND=aws`) and point the frontend's `VITE_API_BASE_URL` environment variable to your AWS endpoint.
+- To run in **AWS mode**, deploy this Flask backend with the same `/api/simulation/*` routes, set `EXECUTION_BACKEND=aws`, and point the frontend's `VITE_API_BASE_URL` to that backend origin. The frontend does not configure AWS resources or credentials.
 
 ## How to Start the Frontend
 
@@ -94,7 +98,7 @@ npm run dev
 
 Open `http://localhost:5173` in your browser.
 
-To connect the frontend to a remote AWS backend instead of `http://localhost:6050`, create `frontend/.env`:
+To connect the frontend to a remote backend instead of `http://localhost:6050`, update `frontend/.env`:
 
 ```env
 VITE_API_BASE_URL=https://your-aws-api-endpoint.amazonaws.com
