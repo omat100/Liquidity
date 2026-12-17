@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 
+from bson import ObjectId
 from mongoengine import (
     DateTimeField,
     Document,
@@ -12,7 +13,7 @@ from mongoengine import (
 ROLES = ("OWNER", "ADMIN", "MANAGER", "ANALYST")
 class User(Document):
 
-    user_id = ObjectIdField(primary_key=True, db_field="_id")
+    user_id = ObjectIdField(primary_key=True, db_field="_id", default=ObjectId)
 
     business_id = ReferenceField(
         "Business",

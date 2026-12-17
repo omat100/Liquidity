@@ -68,7 +68,7 @@ def create():
     if User.objects(email=email).first():
         return {"status": False, "message": "This email already exists"}, 409
 
-    if User.objects(name=bname).first():
+    if Business.objects(name=bname).first():
         return {"status": False, "message": "This business name already exists"}, 409
 
     if business_type not in BUSINESS_TYPES:
@@ -86,7 +86,7 @@ def create():
         business_id=business,
         email=email,
         name=name,
-        password=bcrypt.generate_password_hash(password).decode("utf-8"),
+        password_hash=bcrypt.generate_password_hash(password).decode("utf-8"),
         role="OWNER"
     )
     user.save()
@@ -127,9 +127,10 @@ def register():
         business_id=owner.business_id,
         name=name,
         email=email,
-        password=bcrypt.generate_password_hash(password).decode("utf-8"),
+        password_hash=bcrypt.generate_password_hash(password).decode("utf-8"),
         role=role
     )
+    user.save()
 
     return {
         "status": True,

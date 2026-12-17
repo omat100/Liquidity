@@ -6,6 +6,8 @@ from flask import Flask
 from flask_cors import CORS
 from flask_jwt_extended import JWTManager
 
+from .src.db.db import db
+
 from backend.src.auth.auth import auth_bp
 from backend.src.routes.test import test_bp
 
