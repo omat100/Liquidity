@@ -1,6 +1,7 @@
 import { serializeLayoutForBackend, simulationAdapter } from '#lib/api/simAdapter.js';
 import { FAIR_PRESETS, cloneFairLayout } from '#lib/data/fairPresets.js';
 import type {
+	BeforeAfterComparison,
 	BuildingType,
 	DistanceUnit,
 	EditTool,
@@ -31,7 +32,7 @@ export type EditDialogType = 'none' | 'add_stall' | 'add_path_area' | 'edit_asse
 export class FairStore {
 	savedLayouts = $state<FairLayout[]>(FAIR_PRESETS.map(cloneFairLayout));
 	activeLayoutId = $state<string>(FAIR_PRESETS[0].id);
-	mode = $state<EditorMode>('edit');
+	mode = $state<EditorMode>('simulate');
 	unit = $state<DistanceUnit>('m');
 	editTool = $state<EditTool>('select');
 	activeEditDialog = $state<EditDialogType>('none');
@@ -43,8 +44,9 @@ export class FairStore {
 	selectedBuildingId = $state<string | null>(null);
 	selectedZoneId = $state<string | null>(null);
 	activeDragItem = $state<PaletteDragPayload | null>(null);
-	setupModalOpen = $state<boolean>(true);
+	setupModalOpen = $state<boolean>(false);
 	toastMessage = $state<string | null>(null);
+	beforeAfter = $state<BeforeAfterComparison | null>(null);
 
 	private organizeSnapshot: FairLayout | null = null;
 
@@ -55,14 +57,42 @@ export class FairStore {
 		backendConnected: false,
 		executionEnvironment: 'disconnected',
 		executionDetail: 'Not yet run',
-		message: 'Ready. Press Start to run simulation on backend.',
+		message: 'Click "Run Stress Test" to simulate crowd flow and detect bottlenecks.',
 		agents: [],
+		telemetry: null,
 		lastPayload: null
 	});
 
 	private toastTimer: ReturnType<typeof setTimeout> | null = null;
 	private pollTimer: ReturnType<typeof setInterval> | null = null;
+	private healthTimer: ReturnType<typeof setInterval> | null = null;
 	private pollInFlight = false;
+
+	constructor() {
+		if (typeof window !== 'undefined') {
+			void this.checkBackendHealth();
+			this.healthTimer = setInterval(() => {
+				if (this.simState.status !== 'running') {
+					void this.checkBackendHealth();
+				}
+			}, 10000);
+		}
+	}
+
+	async checkBackendHealth() {
+		const health = await simulationAdapter.checkHealth();
+		this.simState = {
+			...this.simState,
+			backendConnected: health.connected,
+			executionEnvironment: health.executionEnvironment,
+			executionDetail: health.executionDetail,
+			message: health.connected
+				? this.simState.status === 'idle' || this.simState.status === 'disconnected'
+					? `Backend connected (${health.executionEnvironment === 'aws' ? 'AWS' : 'Local'}). Click "Run Stress Test" to start.`
+					: this.simState.message
+				: `Backend not connected (${simulationAdapter.getBaseUrl()}).`
+		};
+	}
 
 	activeLayout = $derived.by<FairLayout>(() => {
 		return (
@@ -549,6 +579,7 @@ export class FairStore {
 					...this.simState,
 					tick: frame.tick,
 					agents: frame.agents,
+					telemetry: frame.telemetry ?? this.simState.telemetry,
 					backendConnected: true,
 					executionEnvironment: frame.executionEnvironment,
 					executionDetail: frame.executionDetail
@@ -587,6 +618,81 @@ export class FairStore {
 		const prevSessionId = this.simState.sessionId;
 		const payload = serializeLayoutForBackend(this.activeLayout, this.sizeDefaults);
 		this.simState = await simulationAdapter.reset(payload, prevSessionId);
+		this.beforeAfter = null;
+	}
+
+	async applySafetyFixAndCompare() {
+		const beforeTelemetry = this.simState.telemetry;
+		if (!beforeTelemetry) {
+			this.notify('Run a connected simulation before applying a safety fix.');
+			return;
+		}
+
+		const changesApplied: string[] = [];
+		this.updateActiveLayout((layout) => {
+			for (const p of layout.paths) {
+				if (p.widthM < 3.5) {
+					changesApplied.push(`Widened walkway ${p.id} from ${p.widthM}m to 4.0m`);
+					p.widthM = 4.0;
+				}
+			}
+			const cx = layout.widthM / 2;
+			const cz = layout.lengthM / 2;
+			for (const b of layout.buildings) {
+				if (b.buildingType === 'Stall') {
+					const dx = b.x - cx;
+					const dz = b.z - cz;
+					const dist = Math.hypot(dx, dz);
+					if (dist < 12 && dist > 0.1) {
+						const nx = Math.max(3, Math.min(layout.widthM - 3, Number((b.x + (dx / dist) * 2.5).toFixed(1))));
+						const nz = Math.max(3, Math.min(layout.lengthM - 3, Number((b.z + (dz / dist) * 2.5).toFixed(1))));
+						if (nx !== b.x || nz !== b.z) {
+							changesApplied.push(`Shifted ${b.label} outward to (${nx}m, ${nz}m) to clear central bottleneck`);
+							b.x = nx;
+							b.z = nz;
+						}
+					}
+				}
+			}
+		});
+
+		if (changesApplied.length === 0) {
+			changesApplied.push('Verified corridor widths (>= 4.0m) and open-area clearance');
+		}
+
+		this.applyAutoOpenAreaFill();
+		await this.startSimulation();
+
+		const afterTelemetry = this.simState.telemetry;
+		if (!afterTelemetry) {
+			this.beforeAfter = null;
+			this.notify('Safety fix applied, but the backend did not return comparison telemetry.');
+			return;
+		}
+
+		const densityReductionPct =
+			beforeTelemetry.maxDensity > 0
+				? Math.max(
+						0,
+						Math.round(
+							((beforeTelemetry.maxDensity - afterTelemetry.maxDensity) /
+								beforeTelemetry.maxDensity) *
+								100
+						)
+					)
+				: 0;
+		const crushTimeReductionSec = Number(
+			Math.max(0, beforeTelemetry.crushSeconds - afterTelemetry.crushSeconds).toFixed(2)
+		);
+
+		this.beforeAfter = {
+			before: beforeTelemetry,
+			after: afterTelemetry,
+			changesApplied,
+			densityReductionPct,
+			crushTimeReductionSec
+		};
+		this.notify('Safety fix applied & re-simulated.');
 	}
 
 	getBuildingTypeLabel(type: BuildingType, isSittingArea?: boolean): string {

@@ -54,6 +54,11 @@ class SimSession:
     agents: list[Agent] = field(default_factory=list)
     status: str = "running"
     tick: int = 0
+    crush_seconds: float = 0.0
+    max_density: float = 0.0
+    hotspot_x: float = 0.0
+    hotspot_z: float = 0.0
+    congestion_cause: str = "No congestion detected yet."
     created_at: float = field(default_factory=time.time)
     last_step_at: float = field(default_factory=time.time)
 
@@ -193,6 +198,71 @@ def _step_session(session: SimSession, dt: float = 0.25) -> None:
 
     session.tick += 1
     session.last_step_at = time.time()
+    _update_telemetry(session, dt)
+
+
+def _update_telemetry(session: SimSession, dt: float) -> None:
+    """Compute 2m x 2m cell crowd density, actual elapsed crush seconds, hotspot, and cause."""
+    cell_size = 2.0
+    cell_area = cell_size * cell_size
+    counts: dict[tuple[int, int], int] = {}
+    for ag in session.agents:
+        cx = int(ag.x // cell_size)
+        cz = int(ag.z // cell_size)
+        counts[(cx, cz)] = counts.get((cx, cz), 0) + 1
+
+    step_max = 0.0
+    hot_cell = (0, 0)
+    for cell, cnt in counts.items():
+        d = cnt / cell_area
+        if d > step_max:
+            step_max = d
+            hot_cell = cell
+
+    if step_max >= session.max_density:
+        session.max_density = round(step_max, 2)
+        session.hotspot_x = round((hot_cell[0] + 0.5) * cell_size, 1)
+        session.hotspot_z = round((hot_cell[1] + 0.5) * cell_size, 1)
+
+    # Actual elapsed time where ANY cell exceeds dangerous density (>= 4.0 ppl/m^2)
+    if step_max >= 4.0:
+        session.crush_seconds = round(session.crush_seconds + dt, 2)
+
+    buildings = session.payload.get("buildings", [])
+    nearest_label = "central walkway"
+    nearest_dist = 1e9
+    for b in buildings:
+        pos = b.get("positionM", {})
+        bx = float(pos.get("x", 0.0))
+        bz = float(pos.get("z", 0.0))
+        d = math.hypot(bx - session.hotspot_x, bz - session.hotspot_z)
+        if d < nearest_dist:
+            nearest_dist = d
+            nearest_label = b.get("label") or b.get("buildingType") or "building"
+
+    if session.max_density >= 4.0:
+        session.congestion_cause = (
+            f"Dangerous crowd buildup ({session.max_density} ppl/m²) near {nearest_label} "
+            f"at ({session.hotspot_x}m, {session.hotspot_z}m) due to narrow corridor flow."
+        )
+    elif session.max_density >= 2.0:
+        session.congestion_cause = (
+            f"Moderate crowd convergence ({session.max_density} ppl/m²) near {nearest_label} "
+            f"at ({session.hotspot_x}m, {session.hotspot_z}m)."
+        )
+    else:
+        session.congestion_cause = (
+            f"Crowd flow is smooth (peak {session.max_density} ppl/m² near {nearest_label})."
+        )
+
+
+def _serialize_telemetry(session: SimSession) -> dict[str, Any]:
+    return {
+        "maxDensity": session.max_density,
+        "crushSeconds": session.crush_seconds,
+        "hotspot": {"x": session.hotspot_x, "z": session.hotspot_z},
+        "congestionCause": session.congestion_cause,
+    }
 
 
 def _serialize_agents(agents: list[Agent]) -> list[dict[str, Any]]:
@@ -241,6 +311,7 @@ def start_simulation():
         "status": session.status,
         "tick": session.tick,
         "agents": _serialize_agents(session.agents),
+        "telemetry": _serialize_telemetry(session),
         "executionEnvironment": detect_execution_environment(),
         "backend": "python-flask",
     }), 200
@@ -258,6 +329,7 @@ def get_frames(session_id: str):
             "status": session.status,
             "tick": session.tick,
             "agents": _serialize_agents(session.agents),
+            "telemetry": _serialize_telemetry(session),
             "executionEnvironment": detect_execution_environment(),
             "backend": "python-flask",
         }), 200

@@ -116,6 +116,21 @@ export interface BackendAgentFrame {
 	z: number;
 }
 
+export interface SimulationTelemetry {
+	maxDensity: number;
+	crushSeconds: number;
+	hotspot: { x: number; z: number };
+	congestionCause: string;
+}
+
+export interface BeforeAfterComparison {
+	before: SimulationTelemetry;
+	after: SimulationTelemetry;
+	changesApplied: string[];
+	densityReductionPct: number;
+	crushTimeReductionSec: number;
+}
+
 export interface SimulationState {
 	sessionId: string | null;
 	status: SimulationStatus;
@@ -125,5 +140,6 @@ export interface SimulationState {
 	executionDetail: string;
 	message: string;
 	agents: BackendAgentFrame[];
+	telemetry: SimulationTelemetry | null;
 	lastPayload: SimulationPayload | null;
 }

@@ -4,6 +4,7 @@ import type {
 	FairLayout,
 	SimulationPayload,
 	SimulationState,
+	SimulationTelemetry,
 	SizeDefaults
 } from '#lib/types/fair.js';
 import { getBuildingFootprint } from '#lib/utils/units.js';
@@ -72,6 +73,11 @@ export function serializeLayoutForBackend(
 
 export interface SimulationBackendAdapter {
 	getBaseUrl(): string;
+	checkHealth(): Promise<{
+		connected: boolean;
+		executionEnvironment: ExecutionEnvironment;
+		executionDetail: string;
+	}>;
 	start(payload: SimulationPayload): Promise<SimulationState>;
 	pause(sessionId: string | null, current: SimulationState): Promise<SimulationState>;
 	reset(payload: SimulationPayload, sessionId?: string | null): Promise<SimulationState>;
@@ -79,6 +85,7 @@ export interface SimulationBackendAdapter {
 		tick: number;
 		status: string;
 		agents: BackendAgentFrame[];
+		telemetry: SimulationTelemetry | null;
 		executionEnvironment: ExecutionEnvironment;
 		executionDetail: string;
 	}>;
@@ -93,6 +100,33 @@ export const simulationAdapter: SimulationBackendAdapter = {
 		return API_BASE;
 	},
 
+	async checkHealth() {
+		const controller = new AbortController();
+		const timer = setTimeout(() => controller.abort(), 2500);
+		try {
+			const res = await fetch(`${API_BASE}/api/simulation/health`, {
+				method: 'GET',
+				signal: controller.signal
+			});
+			if (!res.ok) throw new Error(`HTTP ${res.status}`);
+			const data = (await res.json()) as { executionEnvironment?: string };
+			const exec = inferExecutionEnvironment(data.executionEnvironment);
+			return {
+				connected: true,
+				executionEnvironment: exec.env,
+				executionDetail: exec.detail
+			};
+		} catch {
+			return {
+				connected: false,
+				executionEnvironment: 'disconnected' as ExecutionEnvironment,
+				executionDetail: `Backend unreachable at ${API_BASE}`
+			};
+		} finally {
+			clearTimeout(timer);
+		}
+	},
+
 	async start(payload: SimulationPayload): Promise<SimulationState> {
 		try {
 			const res = await fetch(`${API_BASE}/api/simulation/start`, {
@@ -105,6 +139,7 @@ export const simulationAdapter: SimulationBackendAdapter = {
 				sessionId?: string;
 				tick?: number;
 				agents?: BackendAgentFrame[];
+				telemetry?: SimulationTelemetry | null;
 				executionEnvironment?: string;
 			};
 			const exec = inferExecutionEnvironment(data.executionEnvironment);
@@ -120,6 +155,7 @@ export const simulationAdapter: SimulationBackendAdapter = {
 						? 'Connected to AWS simulation backend.'
 						: 'Connected to local simulation backend.',
 				agents: data.agents ?? [],
+				telemetry: data.telemetry ?? null,
 				lastPayload: payload
 			};
 		} catch (err) {
@@ -132,6 +168,7 @@ export const simulationAdapter: SimulationBackendAdapter = {
 				executionDetail: `Backend unreachable at ${API_BASE}`,
 				message: `Simulation backend unavailable (${err instanceof Error ? err.message : 'offline'}). Start backend with "python -m backend" or set VITE_API_BASE_URL for AWS.`,
 				agents: [],
+				telemetry: null,
 				lastPayload: payload
 			};
 		}
@@ -192,6 +229,7 @@ export const simulationAdapter: SimulationBackendAdapter = {
 				executionDetail: exec.detail,
 				message: 'Simulation reset by backend.',
 				agents: [],
+				telemetry: null,
 				lastPayload: payload
 			};
 		} catch {
@@ -204,6 +242,7 @@ export const simulationAdapter: SimulationBackendAdapter = {
 				executionDetail: `Backend unreachable at ${API_BASE}`,
 				message: `Simulation reset (backend offline at ${API_BASE}).`,
 				agents: [],
+				telemetry: null,
 				lastPayload: payload
 			};
 		}
@@ -216,6 +255,7 @@ export const simulationAdapter: SimulationBackendAdapter = {
 			tick?: number;
 			status?: string;
 			agents?: BackendAgentFrame[];
+			telemetry?: SimulationTelemetry | null;
 			executionEnvironment?: string;
 		};
 		const exec = inferExecutionEnvironment(data.executionEnvironment);
@@ -223,6 +263,7 @@ export const simulationAdapter: SimulationBackendAdapter = {
 			tick: data.tick ?? 0,
 			status: data.status ?? 'running',
 			agents: data.agents ?? [],
+			telemetry: data.telemetry ?? null,
 			executionEnvironment: exec.env,
 			executionDetail: exec.detail
 		};

@@ -7,7 +7,8 @@
 	<div class="brand-group">
 		<div class="logo">
 			<span class="logo-dot"></span>
-			<span class="logo-text">WinterFair</span>
+			<span class="logo-text">MarketTwin</span>
+			<span class="logo-sub">Crowd Safety Twin</span>
 		</div>
 
 		<button
@@ -60,6 +61,22 @@
 	</nav>
 
 	<div class="actions">
+		<div
+			class="backend-status-pill {fairStore.simState.backendConnected ? 'connected' : 'disconnected'}"
+			title={fairStore.simState.executionDetail}
+			role="status"
+			aria-live="polite"
+		>
+			<span class="status-dot"></span>
+			<span>
+				{#if fairStore.simState.backendConnected}
+					Backend Connected ({fairStore.simState.executionEnvironment === 'aws' ? 'AWS' : 'Local'})
+				{:else}
+					Backend Not Connected
+				{/if}
+			</span>
+		</div>
+
 		{#if fairStore.ultraLargeWarnings.length > 0}
 			<span class="pill pill-amber">
 				⚠ {fairStore.ultraLargeWarnings.length} ultraLarge warning
@@ -113,6 +130,16 @@
 		font-weight: 700;
 		font-size: 15px;
 		letter-spacing: -0.02em;
+	}
+
+	.logo-sub {
+		font-size: 10px;
+		font-weight: 600;
+		color: var(--accent-cyan);
+		background: rgba(56, 189, 248, 0.12);
+		border: 1px solid rgba(56, 189, 248, 0.3);
+		padding: 2px 7px;
+		border-radius: 999px;
 	}
 
 	.logo-dot {
@@ -186,6 +213,38 @@
 		display: flex;
 		align-items: center;
 		gap: 8px;
+	}
+
+	.backend-status-pill {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		padding: 4px 10px;
+		border-radius: 999px;
+		font-size: 11px;
+		font-weight: 700;
+		border: 1px solid var(--border);
+		white-space: nowrap;
+	}
+
+	.backend-status-pill.connected {
+		background: rgba(16, 185, 129, 0.14);
+		border-color: rgba(16, 185, 129, 0.45);
+		color: #34d399;
+	}
+
+	.backend-status-pill.disconnected {
+		background: rgba(239, 68, 68, 0.14);
+		border-color: rgba(239, 68, 68, 0.45);
+		color: #f87171;
+	}
+
+	.status-dot {
+		width: 7px;
+		height: 7px;
+		border-radius: 50%;
+		background: currentColor;
+		box-shadow: 0 0 8px currentColor;
 	}
 
 	.unit-toggle {

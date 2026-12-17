@@ -43,8 +43,8 @@
 	<div class="modal-card">
 		<div class="modal-header">
 			<div>
-				<h1>Winter Fair Layout Setup</h1>
-				<p>Choose an example fairground or configure a custom layout before opening the editor.</p>
+				<h1>MarketTwin Layout Setup</h1>
+				<p>Choose an event layout or configure a custom venue to simulate crowd safety.</p>
 			</div>
 
 			<div class="header-actions">

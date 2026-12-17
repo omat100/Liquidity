@@ -73,6 +73,24 @@
 		</div>
 	</section>
 
+	<section class="panel-section hero-sec">
+		<div class="sec-head">
+			<span>MarketTwin Safety Twin</span>
+			<span class="pill pill-info">Demo Ready</span>
+		</div>
+		<p class="hero-desc">
+			Prevent dangerous crowd crush at large events. Run a stress test to locate bottlenecks, then apply an automated safety fix and compare before vs. after.
+		</p>
+		<button
+			type="button"
+			class="btn-hero"
+			disabled={fairStore.simState.status === 'running'}
+			onclick={() => fairStore.startSimulation()}
+		>
+			{fairStore.simState.status === 'running' ? 'Simulation Running…' : 'Run Stress Test'}
+		</button>
+	</section>
+
 	<section class="panel-section">
 		<div class="sec-head">
 			<span>Simulation Controls</span>
@@ -112,6 +130,72 @@
 				Reset
 			</button>
 		</div>
+
+		{#if fairStore.simState.telemetry}
+			{@const tel = fairStore.simState.telemetry}
+			<div class="telemetry-card">
+				<div class="sec-head">
+					<span>Safety Telemetry</span>
+					<span class="pill {tel.maxDensity >= 4 ? 'pill-amber' : 'pill-safe'}">
+						{tel.maxDensity >= 4 ? 'High Risk' : 'Within Limit'}
+					</span>
+				</div>
+				<div class="meta-grid">
+					<div class="meta-card">
+						<span class="meta-lbl">Max Crowd Density</span>
+						<span class="meta-val mono" class:danger-val={tel.maxDensity >= 4}>
+							{tel.maxDensity} ppl/m²
+						</span>
+					</div>
+					<div class="meta-card">
+						<span class="meta-lbl">Elapsed Crush Time</span>
+						<span class="meta-val mono" class:danger-val={tel.crushSeconds > 0}>
+							{tel.crushSeconds}s
+						</span>
+					</div>
+				</div>
+				<div class="tel-detail">
+					<span class="meta-lbl">Most Dangerous Location</span>
+					<span class="mono">({tel.hotspot.x}m, {tel.hotspot.z}m)</span>
+				</div>
+				<p class="tel-cause">{tel.congestionCause}</p>
+				<button
+					type="button"
+					class="btn-fix"
+					onclick={() => fairStore.applySafetyFixAndCompare()}
+				>
+					Apply Safety Fix &amp; Compare
+				</button>
+			</div>
+		{/if}
+
+		{#if fairStore.beforeAfter}
+			{@const cmp = fairStore.beforeAfter}
+			<div class="compare-card">
+				<div class="sec-head">
+					<span>Before vs. After Fix</span>
+					<span class="pill pill-safe">-{cmp.densityReductionPct}% density</span>
+				</div>
+				<div class="cmp-grid mono">
+					<div>
+						<span class="meta-lbl">Before</span>
+						<strong>{cmp.before.maxDensity} ppl/m² · {cmp.before.crushSeconds}s</strong>
+					</div>
+					<div>
+						<span class="meta-lbl">After</span>
+						<strong class="safe-val">{cmp.after.maxDensity} ppl/m² · {cmp.after.crushSeconds}s</strong>
+					</div>
+				</div>
+				<p class="tel-cause">
+					Risk reduced by <strong>{cmp.densityReductionPct}%</strong> peak density and <strong>{cmp.crushTimeReductionSec}s</strong> elapsed crush time.
+				</p>
+				<ul class="changes-list">
+					{#each cmp.changesApplied as ch}
+						<li>{ch}</li>
+					{/each}
+				</ul>
+			</div>
+		{/if}
 
 		<div class="adapter-status">
 			<div class="exec-row">
@@ -301,6 +385,96 @@
 
 	.exec-detail {
 		color: var(--text-primary) !important;
+	}
+
+	.hero-sec {
+		background: linear-gradient(180deg, rgba(16, 185, 129, 0.08), transparent);
+	}
+
+	.hero-desc {
+		margin: 0;
+		font-size: 11px;
+		line-height: 1.45;
+		color: var(--text-secondary);
+	}
+
+	.btn-hero {
+		width: 100%;
+		padding: 10px 12px;
+		border-radius: 9px;
+		font-weight: 700;
+		font-size: 13px;
+		background: linear-gradient(135deg, #0ea5e9, #10b981);
+		color: #fff;
+		box-shadow: 0 6px 18px rgba(16, 185, 129, 0.25);
+	}
+
+	.btn-hero:disabled {
+		opacity: 0.65;
+	}
+
+	.telemetry-card,
+	.compare-card {
+		padding: 9px 10px;
+		border-radius: 8px;
+		background: var(--bg-card);
+		border: 1px solid var(--border-strong);
+		display: flex;
+		flex-direction: column;
+		gap: 7px;
+	}
+
+	.tel-detail {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		font-size: 11px;
+	}
+
+	.tel-cause {
+		margin: 0;
+		font-size: 11px;
+		line-height: 1.4;
+		color: var(--text-secondary);
+	}
+
+	.danger-val {
+		color: #f87171;
+	}
+
+	.safe-val {
+		color: #34d399;
+	}
+
+	.btn-fix {
+		width: 100%;
+		padding: 8px 10px;
+		border-radius: 8px;
+		font-weight: 700;
+		font-size: 12px;
+		background: linear-gradient(135deg, #f59e0b, #ea580c);
+		color: #fff;
+	}
+
+	.cmp-grid {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: 8px;
+		font-size: 11px;
+	}
+
+	.cmp-grid > div {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+	}
+
+	.changes-list {
+		margin: 0;
+		padding-left: 16px;
+		font-size: 10px;
+		line-height: 1.4;
+		color: var(--text-secondary);
 	}
 
 	.tick-row {
