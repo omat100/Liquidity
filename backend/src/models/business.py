@@ -7,9 +7,9 @@ from mongoengine import (
 )
 from datetime import datetime, timezone
 
+BUSINESS_TYPES = ("D2C", "SUBSCRIPTION")
 
 class Business(Document):
-    BUSINESS_TYPES = ("D2C", "SUBSCRIPTION")
 
     name = StringField(required=True, max_length=150)
     email = EmailField(required=True, unique=True)
