@@ -13,6 +13,7 @@
 	} from '#lib/types/fair.js';
 	import {
 		canPlaceBuilding,
+		canPlacePathZone,
 		clampBuildingCenter,
 		formatDimensions,
 		getBuildingFootprint,
@@ -513,7 +514,14 @@
 		});
 	}
 
-	function addPathMesh(group: THREE.Group, p: PathZone, halfW: number, halfL: number, selected: boolean) {
+	function addPathMesh(
+		group: THREE.Group,
+		p: PathZone,
+		halfW: number,
+		halfL: number,
+		selected: boolean,
+		invalid = false
+	) {
 		const dx = p.x2 - p.x1;
 		const dz = p.z2 - p.z1;
 		const len = Math.max(0.5, Math.hypot(dx, dz));
@@ -526,7 +534,9 @@
 			geo,
 			new THREE.MeshBasicMaterial({
 				map: tex,
+				color: invalid ? '#ef4444' : '#ffffff',
 				transparent: true,
+				opacity: invalid ? 0.75 : 1,
 				depthWrite: false,
 				side: THREE.DoubleSide
 			})
@@ -536,10 +546,10 @@
 		mesh.userData = { zoneId: p.id };
 		group.add(mesh);
 
-		if (selected) {
+		if (selected || invalid) {
 			const edge = new THREE.LineSegments(
 				new THREE.EdgesGeometry(new THREE.BoxGeometry(len, 0.08, p.widthM)),
-				new THREE.LineBasicMaterial({ color: '#38bdf8' })
+				new THREE.LineBasicMaterial({ color: invalid ? '#ef4444' : '#38bdf8' })
 			);
 			edge.position.copy(mesh.position);
 			edge.rotation.y = -angle;
@@ -635,13 +645,21 @@
 				const sz = snapToGrid(drawingZoneStart.z);
 				const ex = snapToGrid(drawingZoneCurrent.x);
 				const ez = snapToGrid(drawingZoneCurrent.z);
-				addPathMesh(
-					previewGroup,
-					{ id: 'preview-path', kind: 'Path', x1: sx, z1: sz, x2: ex, z2: ez, widthM: 2.5 },
-					halfW,
-					halfL,
-					true
+				const previewPath = {
+					id: 'preview-path',
+					kind: 'Path' as const,
+					x1: sx,
+					z1: sz,
+					x2: ex,
+					z2: ez,
+					widthM: 2.5
+				};
+				const invalid = !canPlacePathZone(
+					previewPath,
+					fairStore.activeLayout,
+					fairStore.sizeDefaults
 				);
+				addPathMesh(previewGroup, previewPath, halfW, halfL, true, invalid);
 			} else if (fairStore.editTool === 'draw_open_area') {
 				const minX = snapToGrid(Math.min(drawingZoneStart.x, drawingZoneCurrent.x));
 				const minZ = snapToGrid(Math.min(drawingZoneStart.z, drawingZoneCurrent.z));
@@ -757,13 +775,15 @@
 		if (pickedId) {
 			fairStore.selectedBuildingId = pickedId;
 			fairStore.selectedZoneId = null;
-			const b = fairStore.activeLayout.buildings.find((item) => item.id === pickedId);
-			const pt = clientToLayoutFloor(e.clientX, e.clientY);
-			if (b && pt) {
-				draggingBuildingId = pickedId;
-				dragOffsetX = b.x - pt.x;
-				dragOffsetZ = b.z - pt.z;
-				if (controls) controls.enabled = false;
+			if (fairStore.isOrganizingLayout) {
+				const b = fairStore.activeLayout.buildings.find((item) => item.id === pickedId);
+				const pt = clientToLayoutFloor(e.clientX, e.clientY);
+				if (b && pt) {
+					draggingBuildingId = pickedId;
+					dragOffsetX = b.x - pt.x;
+					dragOffsetZ = b.z - pt.z;
+					if (controls) controls.enabled = false;
+				}
 			}
 			return;
 		}
@@ -1090,7 +1110,11 @@
 			)}
 		</span>
 		{#if fairStore.mode === 'edit'}
-			<span class="pill">Snap: 0.5 m · Drag items or draw zones</span>
+			{#if fairStore.isOrganizingLayout}
+				<span class="pill pill-amber">Organizing Layout · Drag assets to move</span>
+			{:else}
+				<span class="pill">Snap: 0.5 m</span>
+			{/if}
 		{:else}
 			<span class="pill pill-safe">Simulate Mode (Read-Only Layout)</span>
 		{/if}
@@ -1130,12 +1154,14 @@
 
 	{#if fairStore.mode === 'edit'}
 		<div class="hint">
-			{#if fairStore.editTool === 'select'}
-				Drag item from palette · Click &amp; drag building to move · Right-drag to pan · Delete key removes selected
-			{:else if fairStore.editTool === 'draw_path'}
-				Press, hold, and drag on the floor to draw a bidirectional Path strip
+			{#if fairStore.editTool === 'draw_path'}
+				Press, hold, and drag on the floor to draw a Path (cannot overlap assets)
+			{:else if fairStore.editTool === 'draw_open_area'}
+				Press, hold, and drag on the floor to draw an Open Area
+			{:else if fairStore.isOrganizingLayout}
+				Click &amp; drag assets to reorganize · Delete key removes selected · Confirm or Cancel on right
 			{:else}
-				Press, hold, and drag on the floor to draw an omnidirectional Open Area
+				Use the right sidebar buttons to Add Stall, Edit Layout, Add Path/Area, or Edit Asset Setting
 			{/if}
 		</div>
 	{/if}
