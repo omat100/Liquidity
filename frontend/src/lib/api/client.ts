@@ -40,19 +40,17 @@ export async function runStressTestApi(
 	onProgress?: (pct: number, label: string) => void
 ): Promise<SimRunResult> {
 	if (!hasRemoteApi) {
-		// Realistic parallel-batch visual progress while running local sim
 		const steps: Array<[number, string]> = [
-			[18, 'Dispatching 40 simulated winter batches…'],
-			[46, 'Testing icy-rain & surge variations…'],
-			[74, 'Extracting P50 / P95 egress & peak density…'],
-			[94, 'Encoding .mtwin replay & heatmap…']
+			[25, 'Building local flow field & obstacle grid…'],
+			[60, 'Simulating crowd egress locally on your computer…'],
+			[90, 'Extracting egress & peak density metrics…']
 		];
 		for (const [pct, label] of steps) {
 			onProgress?.(pct, label);
-			await new Promise((r) => setTimeout(r, 260));
+			await new Promise((r) => setTimeout(r, 200));
 		}
 		const result = runLocalSimulation(layout, { fast: false });
-		onProgress?.(100, 'Complete');
+		onProgress?.(100, 'Complete (Local)');
 		return result;
 	}
 

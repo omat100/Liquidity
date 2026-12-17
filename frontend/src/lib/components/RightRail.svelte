@@ -50,7 +50,9 @@
 		<div class="sec-head">
 			<span>Safety Telemetry</span>
 			<span class="pill {kpis.mode === 'aws' ? 'pill-info' : 'pill-amber'}">
-				{kpis.mode === 'aws' ? '400× AWS Rust' : 'Local Twin'}
+				{kpis.mode === 'aws'
+					? `AWS Cloud (${kpis.scenariosRun}×)`
+					: `Local Computer (${kpis.scenariosRun} run)`}
 			</span>
 		</div>
 

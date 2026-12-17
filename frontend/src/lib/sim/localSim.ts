@@ -298,12 +298,19 @@ export function runLocalSimulation(
 			density[cy * gridW + cx] += densityScale;
 		}
 
-		// Accumulate peak density & crush seconds (cells > 4 ppl/m^2)
+		// Accumulate peak density & actual elapsed crush time (any cell > 4.0 ppl/m^2 during this step)
 		const smoothed = fast && step % 2 === 1 ? density : boxBlur3x3(density, gridW, gridH);
+		let anyCrushThisStep = false;
 		for (let c = 0; c < nCells; c++) {
 			const val = smoothed[c];
 			if (val > peakGrid[c]) peakGrid[c] = val;
-			if (val > 4.0) crushCounts[c] += dtSub;
+			if (val > 4.0) {
+				crushCounts[c] += dtSub;
+				anyCrushThisStep = true;
+			}
+		}
+		if (anyCrushThisStep) {
+			crushSeconds += dtSub;
 		}
 
 		const saveFrame = !fast && step % saveEvery === 0;
@@ -387,7 +394,6 @@ export function runLocalSimulation(
 	let peakDensity = 0;
 	let hotIdx = 0;
 	for (let c = 0; c < nCells; c++) {
-		crushSeconds += crushCounts[c];
 		if (peakGrid[c] > peakDensity) {
 			peakDensity = peakGrid[c];
 			hotIdx = c;
@@ -418,7 +424,7 @@ export function runLocalSimulation(
 		peakDensity: Number(peakDensity.toFixed(2)),
 		crushSeconds: Math.round(crushSeconds),
 		hotspot: { x: hotX, y: hotY },
-		scenariosRun: fast ? 1 : 400,
+		scenariosRun: 1,
 		mode: 'local'
 	};
 

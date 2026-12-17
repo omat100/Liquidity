@@ -1,9 +1,10 @@
 <script lang="ts">
-	import { serializeLayoutForBackend } from '#lib/api/simAdapter.js';
+	import { serializeLayoutForBackend, simulationAdapter } from '#lib/api/simAdapter.js';
 	import { fairStore } from '#lib/stores/fairStore.svelte.js';
 	import { formatDimensions } from '#lib/utils/units.js';
 
 	let showPayload = $state(false);
+	const backendUrl = simulationAdapter.getBaseUrl();
 
 	const autoOpenCount = $derived(
 		fairStore.activeLayout.openAreas.filter((oa) => oa.isAutoFilled).length
@@ -113,6 +114,25 @@
 		</div>
 
 		<div class="adapter-status">
+			<div class="exec-row">
+				<span class="exec-lbl">Execution</span>
+				{#if fairStore.simState.executionEnvironment === 'aws'}
+					<span class="pill pill-info">AWS Cloud</span>
+				{:else if fairStore.simState.executionEnvironment === 'local'}
+					<span class="pill pill-safe">Local Computer</span>
+				{:else}
+					<span class="pill pill-amber">Offline</span>
+				{/if}
+			</div>
+			<p class="exec-detail">
+				{#if fairStore.simState.executionEnvironment === 'aws'}
+					Simulation performed through <strong>AWS</strong>.
+				{:else if fairStore.simState.executionEnvironment === 'local'}
+					Simulation performed <strong>locally on your computer</strong>.
+				{:else}
+					Backend endpoint: <span class="mono">{backendUrl}</span>
+				{/if}
+			</p>
 			<p>{fairStore.simState.message}</p>
 			<div class="tick-row mono">
 				<span>Agents: {fairStore.simState.agents.length}</span>
@@ -262,6 +282,25 @@
 		font-size: 11px;
 		line-height: 1.4;
 		color: var(--text-secondary);
+	}
+
+	.exec-row {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+	}
+
+	.exec-lbl {
+		font-size: 10px;
+		font-weight: 700;
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
+		color: var(--text-muted);
+	}
+
+	.exec-detail {
+		color: var(--text-primary) !important;
 	}
 
 	.tick-row {

@@ -1,5 +1,6 @@
 import type {
 	BackendAgentFrame,
+	ExecutionEnvironment,
 	FairLayout,
 	SimulationPayload,
 	SimulationState,
@@ -7,7 +8,29 @@ import type {
 } from '#lib/types/fair.js';
 import { getBuildingFootprint } from '#lib/utils/units.js';
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '');
+const DEFAULT_LOCAL_API = 'http://localhost:6050';
+const CONFIGURED_API = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '');
+const API_BASE = CONFIGURED_API || DEFAULT_LOCAL_API;
+
+function inferExecutionEnvironment(
+	reported?: string | null
+): { env: ExecutionEnvironment; detail: string } {
+	const explicit = (reported ?? import.meta.env.VITE_EXECUTION_ENV ?? '').toLowerCase();
+	const isAwsUrl =
+		/\.(amazonaws\.com|awsapprunner\.com|amplifyapp\.com|cloudfront\.net)/i.test(API_BASE);
+
+	if (explicit === 'aws' || isAwsUrl) {
+		return {
+			env: 'aws',
+			detail: `Executed on AWS (${API_BASE})`
+		};
+	}
+
+	return {
+		env: 'local',
+		detail: `Executed locally on your computer (${API_BASE})`
+	};
+}
 
 export function serializeLayoutForBackend(
 	layout: FairLayout,
@@ -48,34 +71,30 @@ export function serializeLayoutForBackend(
 }
 
 export interface SimulationBackendAdapter {
+	getBaseUrl(): string;
 	start(payload: SimulationPayload): Promise<SimulationState>;
 	pause(sessionId: string | null, current: SimulationState): Promise<SimulationState>;
-	reset(payload: SimulationPayload): Promise<SimulationState>;
-	pollFrames?(sessionId: string): Promise<{ tick: number; agents: BackendAgentFrame[] }>;
+	reset(payload: SimulationPayload, sessionId?: string | null): Promise<SimulationState>;
+	pollFrames(sessionId: string): Promise<{
+		tick: number;
+		status: string;
+		agents: BackendAgentFrame[];
+		executionEnvironment: ExecutionEnvironment;
+		executionDetail: string;
+	}>;
 }
 
 /**
- * Thin typed adapter for crowd simulation.
- * Frontend never runs crowd/simulation logic; all behaviour comes from the backend.
+ * Typed adapter connecting the Svelte frontend to the Flask simulation backend
+ * (either local on your computer at http://localhost:6050 or remote on AWS via VITE_API_BASE_URL).
  */
 export const simulationAdapter: SimulationBackendAdapter = {
-	async start(payload: SimulationPayload): Promise<SimulationState> {
-		if (!API_BASE) {
-			// TODO: connect to backend (POST /api/simulation/start with SimulationPayload)
-			return {
-				sessionId: null,
-				status: 'disconnected',
-				tick: 0,
-				backendConnected: false,
-				message:
-					'Simulation payload prepared for backend (TODO: connect to backend endpoint /api/simulation/start).',
-				agents: [],
-				lastPayload: payload
-			};
-		}
+	getBaseUrl() {
+		return API_BASE;
+	},
 
+	async start(payload: SimulationPayload): Promise<SimulationState> {
 		try {
-			// TODO: connect to backend - verify exact endpoint path & response schema when backend route is added
 			const res = await fetch(`${API_BASE}/api/simulation/start`, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
@@ -86,13 +105,20 @@ export const simulationAdapter: SimulationBackendAdapter = {
 				sessionId?: string;
 				tick?: number;
 				agents?: BackendAgentFrame[];
+				executionEnvironment?: string;
 			};
+			const exec = inferExecutionEnvironment(data.executionEnvironment);
 			return {
 				sessionId: data.sessionId ?? `sim-${Date.now()}`,
 				status: 'running',
 				tick: data.tick ?? 0,
 				backendConnected: true,
-				message: 'Connected to backend simulation.',
+				executionEnvironment: exec.env,
+				executionDetail: exec.detail,
+				message:
+					exec.env === 'aws'
+						? 'Connected to AWS simulation backend.'
+						: 'Connected to local simulation backend.',
 				agents: data.agents ?? [],
 				lastPayload: payload
 			};
@@ -102,7 +128,9 @@ export const simulationAdapter: SimulationBackendAdapter = {
 				status: 'disconnected',
 				tick: 0,
 				backendConnected: false,
-				message: `Backend simulation unavailable (${err instanceof Error ? err.message : 'offline'}). TODO: connect to backend.`,
+				executionEnvironment: 'disconnected',
+				executionDetail: `Backend unreachable at ${API_BASE}`,
+				message: `Simulation backend unavailable (${err instanceof Error ? err.message : 'offline'}). Start backend with "python -m backend" or set VITE_API_BASE_URL for AWS.`,
 				agents: [],
 				lastPayload: payload
 			};
@@ -110,66 +138,58 @@ export const simulationAdapter: SimulationBackendAdapter = {
 	},
 
 	async pause(sessionId: string | null, current: SimulationState): Promise<SimulationState> {
-		if (!API_BASE || !sessionId) {
-			// TODO: connect to backend (POST /api/simulation/pause)
+		if (!sessionId) {
 			return {
 				...current,
 				status: current.backendConnected ? 'paused' : 'disconnected',
 				message: current.backendConnected
 					? 'Simulation paused.'
-					: 'Paused (TODO: connect to backend /api/simulation/pause).'
+					: 'Backend not connected.'
 			};
 		}
 
 		try {
-			// TODO: connect to backend - verify exact endpoint path when backend route is added
 			const res = await fetch(`${API_BASE}/api/simulation/pause`, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({ sessionId })
 			});
 			if (!res.ok) throw new Error(`HTTP ${res.status}`);
+			const data = (await res.json()) as { executionEnvironment?: string };
+			const exec = inferExecutionEnvironment(data.executionEnvironment);
 			return {
 				...current,
 				status: 'paused',
+				executionEnvironment: exec.env,
+				executionDetail: exec.detail,
 				message: 'Simulation paused by backend.'
 			};
 		} catch (err) {
 			return {
 				...current,
 				status: 'paused',
-				message: `Pause fallback (${err instanceof Error ? err.message : 'offline'}). TODO: connect to backend.`
+				message: `Pause failed (${err instanceof Error ? err.message : 'offline'}).`
 			};
 		}
 	},
 
-	async reset(payload: SimulationPayload): Promise<SimulationState> {
-		if (!API_BASE) {
-			// TODO: connect to backend (POST /api/simulation/reset)
-			return {
-				sessionId: null,
-				status: 'idle',
-				tick: 0,
-				backendConnected: false,
-				message: 'Simulation reset (TODO: connect to backend /api/simulation/reset).',
-				agents: [],
-				lastPayload: payload
-			};
-		}
-
+	async reset(payload: SimulationPayload, sessionId?: string | null): Promise<SimulationState> {
 		try {
-			// TODO: connect to backend - verify exact endpoint path when backend route is added
 			const res = await fetch(`${API_BASE}/api/simulation/reset`, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ layoutId: payload.layoutId })
+				body: JSON.stringify({ layoutId: payload.layoutId, sessionId: sessionId ?? null })
 			});
 			if (!res.ok) throw new Error(`HTTP ${res.status}`);
+			const data = (await res.json()) as { executionEnvironment?: string };
+			const exec = inferExecutionEnvironment(data.executionEnvironment);
 			return {
 				sessionId: null,
 				status: 'idle',
 				tick: 0,
 				backendConnected: true,
+				executionEnvironment: exec.env,
+				executionDetail: exec.detail,
 				message: 'Simulation reset by backend.',
 				agents: [],
 				lastPayload: payload
@@ -180,10 +200,31 @@ export const simulationAdapter: SimulationBackendAdapter = {
 				status: 'idle',
 				tick: 0,
 				backendConnected: false,
-				message: 'Simulation reset locally (TODO: connect to backend).',
+				executionEnvironment: 'disconnected',
+				executionDetail: `Backend unreachable at ${API_BASE}`,
+				message: `Simulation reset (backend offline at ${API_BASE}).`,
 				agents: [],
 				lastPayload: payload
 			};
 		}
+	},
+
+	async pollFrames(sessionId: string) {
+		const res = await fetch(`${API_BASE}/api/simulation/frames/${encodeURIComponent(sessionId)}`);
+		if (!res.ok) throw new Error(`HTTP ${res.status}`);
+		const data = (await res.json()) as {
+			tick?: number;
+			status?: string;
+			agents?: BackendAgentFrame[];
+			executionEnvironment?: string;
+		};
+		const exec = inferExecutionEnvironment(data.executionEnvironment);
+		return {
+			tick: data.tick ?? 0,
+			status: data.status ?? 'running',
+			agents: data.agents ?? [],
+			executionEnvironment: exec.env,
+			executionDetail: exec.detail
+		};
 	}
 };

@@ -53,12 +53,16 @@ export class FairStore {
 		status: 'idle',
 		tick: 0,
 		backendConnected: false,
-		message: 'Ready. Press Start to send layout to backend simulation.',
+		executionEnvironment: 'disconnected',
+		executionDetail: 'Not yet run',
+		message: 'Ready. Press Start to run simulation on backend.',
 		agents: [],
 		lastPayload: null
 	});
 
 	private toastTimer: ReturnType<typeof setTimeout> | null = null;
+	private pollTimer: ReturnType<typeof setInterval> | null = null;
+	private pollInFlight = false;
 
 	activeLayout = $derived.by<FairLayout>(() => {
 		return (
@@ -523,18 +527,66 @@ export class FairStore {
 		this.selectedZoneId = null;
 	}
 
+	private stopPolling() {
+		if (this.pollTimer) {
+			clearInterval(this.pollTimer);
+			this.pollTimer = null;
+		}
+		this.pollInFlight = false;
+	}
+
+	private startPolling() {
+		this.stopPolling();
+		this.pollTimer = setInterval(async () => {
+			if (this.pollInFlight || this.simState.status !== 'running' || !this.simState.sessionId) {
+				return;
+			}
+			this.pollInFlight = true;
+			try {
+				const frame = await simulationAdapter.pollFrames(this.simState.sessionId);
+				if (this.simState.status !== 'running') return;
+				this.simState = {
+					...this.simState,
+					tick: frame.tick,
+					agents: frame.agents,
+					backendConnected: true,
+					executionEnvironment: frame.executionEnvironment,
+					executionDetail: frame.executionDetail
+				};
+			} catch (err) {
+				this.stopPolling();
+				this.simState = {
+					...this.simState,
+					status: 'disconnected',
+					backendConnected: false,
+					executionEnvironment: 'disconnected',
+					message: `Lost connection to simulation backend (${err instanceof Error ? err.message : 'offline'}).`
+				};
+			} finally {
+				this.pollInFlight = false;
+			}
+		}, 180);
+	}
+
 	async startSimulation() {
+		this.stopPolling();
 		const payload = serializeLayoutForBackend(this.activeLayout, this.sizeDefaults);
 		this.simState = await simulationAdapter.start(payload);
+		if (this.simState.status === 'running' && this.simState.sessionId) {
+			this.startPolling();
+		}
 	}
 
 	async pauseSimulation() {
+		this.stopPolling();
 		this.simState = await simulationAdapter.pause(this.simState.sessionId, this.simState);
 	}
 
 	async resetSimulation() {
+		this.stopPolling();
+		const prevSessionId = this.simState.sessionId;
 		const payload = serializeLayoutForBackend(this.activeLayout, this.sizeDefaults);
-		this.simState = await simulationAdapter.reset(payload);
+		this.simState = await simulationAdapter.reset(payload, prevSessionId);
 	}
 
 	getBuildingTypeLabel(type: BuildingType, isSittingArea?: boolean): string {

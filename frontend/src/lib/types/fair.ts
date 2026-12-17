@@ -108,6 +108,7 @@ export interface SimulationPayload {
 }
 
 export type SimulationStatus = 'idle' | 'running' | 'paused' | 'disconnected';
+export type ExecutionEnvironment = 'local' | 'aws' | 'disconnected';
 
 export interface BackendAgentFrame {
 	id: string;
@@ -120,6 +121,8 @@ export interface SimulationState {
 	status: SimulationStatus;
 	tick: number;
 	backendConnected: boolean;
+	executionEnvironment: ExecutionEnvironment;
+	executionDetail: string;
 	message: string;
 	agents: BackendAgentFrame[];
 	lastPayload: SimulationPayload | null;
