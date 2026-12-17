@@ -1,0 +1,1264 @@
+<script lang="ts">
+	import { onMount } from 'svelte';
+	import * as THREE from 'three';
+	import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+	import { fairStore } from '#lib/stores/fairStore.svelte.js';
+	import type {
+		BuildingType,
+		OpenAreaZone,
+		PaletteDragPayload,
+		PathZone,
+		PlacedBuilding,
+		SizeDimensions
+	} from '#lib/types/fair.js';
+	import {
+		canPlaceBuilding,
+		clampBuildingCenter,
+		formatDimensions,
+		getBuildingFootprint,
+		isUltraLargeDisallowed,
+		snapToGrid
+	} from '#lib/utils/units.js';
+
+	let hostEl: HTMLDivElement | undefined = $state();
+	let cameraMode = $state<'perspective' | 'top'>('perspective');
+
+	let renderer: THREE.WebGLRenderer | null = null;
+	let scene: THREE.Scene | null = null;
+	let camera: THREE.PerspectiveCamera | null = null;
+	let controls: OrbitControls | null = null;
+
+	let worldGroup: THREE.Group | null = null;
+	let buildingGroup: THREE.Group | null = null;
+	let zoneGroup: THREE.Group | null = null;
+	let previewGroup: THREE.Group | null = null;
+	let crowdMesh: THREE.InstancedMesh | null = null;
+	let snowPoints: THREE.Points | null = null;
+
+	let buildingMeshes: THREE.Object3D[] = [];
+	let disposableTextures: THREE.Texture[] = [];
+	let heaterLights: THREE.PointLight[] = [];
+	let spotBeams: THREE.Mesh[] = [];
+	let rafId = 0;
+
+	const floorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+	const raycaster = new THREE.Raycaster();
+	const pointerNdc = new THREE.Vector2();
+	const hitPoint = new THREE.Vector3();
+
+	const MAX_AGENTS = 2000;
+	const dummy = new THREE.Object3D();
+
+	// Interaction state
+	let draggingBuildingId: string | null = null;
+	let dragOffsetX = 0;
+	let dragOffsetZ = 0;
+	let pointerDownScreen: { x: number; y: number } | null = null;
+	let drawingZoneStart: { x: number; z: number } | null = null;
+	let drawingZoneCurrent: { x: number; z: number } | null = null;
+	let dropGhostState: {
+		payload: PaletteDragPayload;
+		x: number;
+		z: number;
+		valid: boolean;
+	} | null = null;
+
+	function trackTex(tex: THREE.CanvasTexture): THREE.CanvasTexture {
+		tex.colorSpace = THREE.SRGBColorSpace;
+		disposableTextures.push(tex);
+		return tex;
+	}
+
+	function disposeGroupChildren(group: THREE.Group | null) {
+		if (!group) return;
+		while (group.children.length > 0) {
+			const child = group.children.pop()!;
+			child.traverse((obj) => {
+				const mesh = obj as THREE.Mesh;
+				if (mesh.geometry) mesh.geometry.dispose();
+				const mat = mesh.material;
+				if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+				else if (mat) mat.dispose();
+			});
+		}
+	}
+
+	function createAwningTexture(stripeA: string, stripeB: string): THREE.CanvasTexture {
+		const c = document.createElement('canvas');
+		c.width = 128;
+		c.height = 64;
+		const ctx = c.getContext('2d')!;
+		for (let i = 0; i < 8; i++) {
+			ctx.fillStyle = i % 2 === 0 ? stripeA : stripeB;
+			ctx.fillRect(i * 16, 0, 16, 64);
+		}
+		const sg = ctx.createLinearGradient(0, 0, 0, 18);
+		sg.addColorStop(0, 'rgba(241, 245, 249, 0.72)');
+		sg.addColorStop(1, 'rgba(241, 245, 249, 0)');
+		ctx.fillStyle = sg;
+		ctx.fillRect(0, 0, 128, 20);
+		return trackTex(new THREE.CanvasTexture(c));
+	}
+
+	function createStageBannerTexture(label: string): THREE.CanvasTexture {
+		const c = document.createElement('canvas');
+		c.width = 512;
+		c.height = 128;
+		const ctx = c.getContext('2d')!;
+		const g = ctx.createLinearGradient(0, 0, 512, 128);
+		g.addColorStop(0, '#0f172a');
+		g.addColorStop(0.5, '#312e81');
+		g.addColorStop(1, '#0f172a');
+		ctx.fillStyle = g;
+		ctx.fillRect(0, 0, 512, 128);
+
+		ctx.strokeStyle = '#fbbf24';
+		ctx.lineWidth = 4;
+		ctx.strokeRect(6, 6, 500, 116);
+
+		ctx.fillStyle = '#fde68a';
+		ctx.font = '700 30px Inter, sans-serif';
+		ctx.textAlign = 'center';
+		ctx.textBaseline = 'middle';
+		ctx.fillText(label.toUpperCase().slice(0, 22), 256, 50);
+
+		ctx.fillStyle = '#7dd3fc';
+		ctx.font = '600 17px JetBrains Mono, monospace';
+		ctx.fillText('WINTER FAIR STAGE', 256, 92);
+		return trackTex(new THREE.CanvasTexture(c));
+	}
+
+	function createPathArrowTexture(repeatX: number): THREE.CanvasTexture {
+		const c = document.createElement('canvas');
+		c.width = 128;
+		c.height = 64;
+		const ctx = c.getContext('2d')!;
+
+		ctx.fillStyle = 'rgba(245, 158, 11, 0.34)';
+		ctx.fillRect(0, 0, 128, 64);
+
+		// Walkway edge stripes
+		ctx.fillStyle = 'rgba(251, 191, 36, 0.85)';
+		ctx.fillRect(0, 0, 128, 5);
+		ctx.fillRect(0, 59, 128, 5);
+
+		// Center dashed guide + bidirectional forward/backward arrows
+		ctx.strokeStyle = '#fef3c7';
+		ctx.lineWidth = 3;
+		ctx.lineCap = 'round';
+		ctx.lineJoin = 'round';
+
+		// Horizontal shaft
+		ctx.beginPath();
+		ctx.moveTo(22, 32);
+		ctx.lineTo(106, 32);
+		ctx.stroke();
+
+		// Left arrowhead (backward)
+		ctx.beginPath();
+		ctx.moveTo(35, 21);
+		ctx.lineTo(20, 32);
+		ctx.lineTo(35, 43);
+		ctx.stroke();
+
+		// Right arrowhead (forward)
+		ctx.beginPath();
+		ctx.moveTo(93, 21);
+		ctx.lineTo(108, 32);
+		ctx.lineTo(93, 43);
+		ctx.stroke();
+
+		const tex = trackTex(new THREE.CanvasTexture(c));
+		tex.wrapS = THREE.RepeatWrapping;
+		tex.wrapT = THREE.ClampToEdgeWrapping;
+		tex.repeat.set(Math.max(1, repeatX), 1);
+		return tex;
+	}
+
+	function createOpenAreaTexture(isAutoFilled: boolean): THREE.CanvasTexture {
+		const c = document.createElement('canvas');
+		c.width = 128;
+		c.height = 128;
+		const ctx = c.getContext('2d')!;
+
+		ctx.fillStyle = isAutoFilled ? 'rgba(16, 185, 129, 0.14)' : 'rgba(16, 185, 129, 0.24)';
+		ctx.fillRect(0, 0, 128, 128);
+
+		// Subtle omni-directional 4-way movement indicator in tile center
+		ctx.strokeStyle = isAutoFilled ? 'rgba(110, 231, 183, 0.36)' : 'rgba(167, 243, 208, 0.55)';
+		ctx.lineWidth = 2;
+		ctx.beginPath();
+		ctx.moveTo(64, 34);
+		ctx.lineTo(64, 94);
+		ctx.moveTo(34, 64);
+		ctx.lineTo(94, 64);
+		// N, S, W, E arrowheads
+		ctx.moveTo(57, 41);
+		ctx.lineTo(64, 34);
+		ctx.lineTo(71, 41);
+		ctx.moveTo(57, 87);
+		ctx.lineTo(64, 94);
+		ctx.lineTo(71, 87);
+		ctx.moveTo(41, 57);
+		ctx.lineTo(34, 64);
+		ctx.lineTo(41, 71);
+		ctx.moveTo(87, 57);
+		ctx.lineTo(94, 64);
+		ctx.lineTo(87, 71);
+		ctx.stroke();
+
+		const tex = trackTex(new THREE.CanvasTexture(c));
+		tex.wrapS = THREE.RepeatWrapping;
+		tex.wrapT = THREE.RepeatWrapping;
+		return tex;
+	}
+
+	function createGableRoofGeo(width: number, height: number, length: number): THREE.ExtrudeGeometry {
+		const shape = new THREE.Shape();
+		shape.moveTo(-width / 2, 0);
+		shape.lineTo(0, height);
+		shape.lineTo(width / 2, 0);
+		shape.closePath();
+		const geo = new THREE.ExtrudeGeometry(shape, { depth: length, bevelEnabled: false });
+		geo.translate(0, 0, -length / 2);
+		return geo;
+	}
+
+	function createBuildingMesh(
+		buildingType: BuildingType,
+		fp: SizeDimensions,
+		label: string,
+		isSittingArea: boolean,
+		idx: number
+	): THREE.Group {
+		const g = new THREE.Group();
+		const w = fp.widthM;
+		const d = fp.depthM;
+
+		if (buildingType === 'Stall') {
+			const body = new THREE.Mesh(
+				new THREE.BoxGeometry(Math.max(0.6, w - 0.15), 2.2, Math.max(0.6, d - 0.15)),
+				new THREE.MeshStandardMaterial({ color: '#5c3720', roughness: 0.85 })
+			);
+			body.position.y = 1.1;
+			g.add(body);
+
+			const win = new THREE.Mesh(
+				new THREE.BoxGeometry(Math.max(0.5, w * 0.7), 0.85, 0.14),
+				new THREE.MeshStandardMaterial({
+					color: '#fef3c7',
+					emissive: '#f59e0b',
+					emissiveIntensity: 1.35,
+					roughness: 0.25
+				})
+			);
+			win.position.set(0, 1.45, d / 2 - 0.04);
+			g.add(win);
+
+			const longX = w >= d;
+			const roofGeo = longX
+				? createGableRoofGeo(d + 0.5, 1.15, w + 0.4)
+				: createGableRoofGeo(w + 0.5, 1.15, d + 0.4);
+			if (longX) roofGeo.rotateY(Math.PI / 2);
+			const awningTex =
+				idx % 2 === 0
+					? createAwningTexture('#991b1b', '#fef3c7')
+					: createAwningTexture('#14532d', '#fef3c7');
+			const roof = new THREE.Mesh(
+				roofGeo,
+				new THREE.MeshStandardMaterial({ map: awningTex, roughness: 0.72 })
+			);
+			roof.position.y = 2.2;
+			g.add(roof);
+		} else if (buildingType === 'HeaterTent') {
+			const poleMat = new THREE.MeshStandardMaterial({
+				color: '#292524',
+				metalness: 0.5,
+				roughness: 0.45
+			});
+			const rx = Math.max(0.3, w / 2 - 0.28);
+			const rz = Math.max(0.3, d / 2 - 0.28);
+			[
+				[-rx, -rz],
+				[rx, -rz],
+				[-rx, rz],
+				[rx, rz]
+			].forEach(([px, pz]) => {
+				const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 2.5, 6), poleMat);
+				pole.position.set(px, 1.25, pz);
+				g.add(pole);
+			});
+
+			const brazier = new THREE.Mesh(
+				new THREE.CylinderGeometry(0.45, 0.65, 1.25, 8),
+				new THREE.MeshStandardMaterial({
+					color: '#ffedd5',
+					emissive: '#f97316',
+					emissiveIntensity: 2.0
+				})
+			);
+			brazier.position.y = 0.625;
+			g.add(brazier);
+
+			const canopy = new THREE.Mesh(
+				new THREE.ConeGeometry(Math.max(w, d) * 0.58, 1.9, 8),
+				new THREE.MeshStandardMaterial({
+					color: isSittingArea ? '#0f766e' : '#b45309',
+					emissive: isSittingArea ? '#0d9488' : '#ea580c',
+					emissiveIntensity: 0.35,
+					roughness: 0.7
+				})
+			);
+			canopy.position.y = 3.45;
+			g.add(canopy);
+
+			const haloGeo = new THREE.CircleGeometry(Math.max(w, d) * 0.54, 24);
+			haloGeo.rotateX(-Math.PI / 2);
+			const halo = new THREE.Mesh(
+				haloGeo,
+				new THREE.MeshBasicMaterial({
+					color: isSittingArea ? '#2dd4bf' : '#fb923c',
+					transparent: true,
+					opacity: 0.22,
+					depthWrite: false
+				})
+			);
+			halo.position.y = 0.06;
+			g.add(halo);
+
+			if (isSittingArea) {
+				const benchMat = new THREE.MeshStandardMaterial({ color: '#92400e', roughness: 0.85 });
+				const bx = Math.max(1.2, w * 0.28);
+				const bz = Math.max(1.0, d * 0.26);
+				[
+					[0, -bz, Math.min(3.2, w * 0.35), 0.7],
+					[0, bz, Math.min(3.2, w * 0.35), 0.7],
+					[-bx, 0, 0.7, Math.min(2.8, d * 0.35)],
+					[bx, 0, 0.7, Math.min(2.8, d * 0.35)]
+				].forEach(([sx, sz, sw, sd]) => {
+					const bench = new THREE.Mesh(new THREE.BoxGeometry(sw, 0.45, sd), benchMat);
+					bench.position.set(sx, 0.225, sz);
+					g.add(bench);
+				});
+			}
+
+			if (heaterLights.length < 4) {
+				const pl = new THREE.PointLight('#fb923c', 22, 20, 1.5);
+				pl.position.set(0, 2.8, 0);
+				g.add(pl);
+				heaterLights.push(pl);
+			}
+		} else {
+			// Stage
+			const deck = new THREE.Mesh(
+				new THREE.BoxGeometry(w, 1.2, d),
+				new THREE.MeshStandardMaterial({ color: '#1e1b4b', roughness: 0.55 })
+			);
+			deck.position.y = 0.6;
+			g.add(deck);
+
+			const screen = new THREE.Mesh(
+				new THREE.BoxGeometry(Math.max(1, w * 0.88), 4.1, 0.4),
+				new THREE.MeshStandardMaterial({
+					map: createStageBannerTexture(label),
+					emissive: '#3730a3',
+					emissiveIntensity: 0.32
+				})
+			);
+			screen.position.set(0, 3.25, -d / 2 + 0.45);
+			g.add(screen);
+
+			const trussMat = new THREE.MeshStandardMaterial({
+				color: '#64748b',
+				metalness: 0.8,
+				roughness: 0.3
+			});
+			[-w / 2 + 0.35, w / 2 - 0.35].forEach((tx) => {
+				const tower = new THREE.Mesh(new THREE.BoxGeometry(0.4, 5.6, 0.4), trussMat);
+				tower.position.set(tx, 2.8, d / 2 - 0.4);
+				g.add(tower);
+			});
+			const rig = new THREE.Mesh(new THREE.BoxGeometry(w, 0.32, 0.32), trussMat);
+			rig.position.set(0, 5.5, d / 2 - 0.4);
+			g.add(rig);
+
+			[-w * 0.25, w * 0.25].forEach((ox) => {
+				const coneGeo = new THREE.ConeGeometry(2.8, 12, 14, 1, true);
+				coneGeo.translate(0, -6, 0);
+				const beam = new THREE.Mesh(
+					coneGeo,
+					new THREE.MeshBasicMaterial({
+						color: ox < 0 ? '#38bdf8' : '#fbbf24',
+						transparent: true,
+						opacity: 0.08,
+						side: THREE.DoubleSide,
+						blending: THREE.AdditiveBlending,
+						depthWrite: false
+					})
+				);
+				beam.position.set(ox, 5.4, d / 2 - 0.35);
+				beam.rotation.x = 0.55;
+				g.add(beam);
+				spotBeams.push(beam);
+			});
+		}
+
+		return g;
+	}
+
+	function rebuildWorld() {
+		if (!worldGroup) return;
+		disposeGroupChildren(worldGroup);
+
+		const layout = fairStore.activeLayout;
+		const w = layout.widthM;
+		const l = layout.lengthM;
+
+		const plazaGeo = new THREE.PlaneGeometry(w, l);
+		plazaGeo.rotateX(-Math.PI / 2);
+		const plaza = new THREE.Mesh(
+			plazaGeo,
+			new THREE.MeshStandardMaterial({ color: '#141e33', roughness: 0.9, metalness: 0.08 })
+		);
+		plaza.position.y = -0.02;
+		worldGroup.add(plaza);
+
+		const outerGeo = new THREE.PlaneGeometry(w + 120, l + 120);
+		outerGeo.rotateX(-Math.PI / 2);
+		const outer = new THREE.Mesh(
+			outerGeo,
+			new THREE.MeshStandardMaterial({ color: '#09101f', roughness: 0.98 })
+		);
+		outer.position.y = -0.08;
+		worldGroup.add(outer);
+
+		// Crisp metric grid lines inside layout bounds
+		const pts: number[] = [];
+		const halfW = w / 2;
+		const halfL = l / 2;
+		for (let x = 0; x <= w; x += 2) {
+			pts.push(x - halfW, 0.01, -halfL, x - halfW, 0.01, halfL);
+		}
+		for (let z = 0; z <= l; z += 2) {
+			pts.push(-halfW, 0.01, z - halfL, halfW, 0.01, z - halfL);
+		}
+		const gridGeo = new THREE.BufferGeometry();
+		gridGeo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+		worldGroup.add(
+			new THREE.LineSegments(
+				gridGeo,
+				new THREE.LineBasicMaterial({ color: '#334155', transparent: true, opacity: 0.42 })
+			)
+		);
+
+		// Perimeter border frame
+		const borderMat = new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.5 });
+		const edges: Array<[number, number, number, number, number, number]> = [
+			[w + 0.4, 0.45, 0.3, 0, 0.22, -halfL],
+			[w + 0.4, 0.45, 0.3, 0, 0.22, halfL],
+			[0.3, 0.45, l, -halfW, 0.22, 0],
+			[0.3, 0.45, l, halfW, 0.22, 0]
+		];
+		for (const [bw, bh, bd, bx, by, bz] of edges) {
+			const m = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, bd), borderMat);
+			m.position.set(bx, by, bz);
+			worldGroup.add(m);
+		}
+	}
+
+	function rebuildBuildings() {
+		if (!buildingGroup) return;
+		disposeGroupChildren(buildingGroup);
+		buildingMeshes = [];
+		heaterLights = [];
+		spotBeams = [];
+
+		const layout = fairStore.activeLayout;
+		const sizeDefaults = fairStore.sizeDefaults;
+		const halfW = layout.widthM / 2;
+		const halfL = layout.lengthM / 2;
+
+		layout.buildings.forEach((b: PlacedBuilding, idx: number) => {
+			const fp = getBuildingFootprint(b, sizeDefaults);
+			const model = createBuildingMesh(
+				b.buildingType,
+				fp,
+				b.label,
+				Boolean(b.isSittingArea),
+				idx
+			);
+			model.position.set(b.x - halfW, 0, b.z - halfL);
+			model.userData = { buildingId: b.id };
+			model.traverse((child) => {
+				child.userData = { buildingId: b.id };
+			});
+
+			// Footprint highlight ring for selection or ultraLarge warning
+			const selected = b.id === fairStore.selectedBuildingId;
+			const warn = isUltraLargeDisallowed(b);
+			if (selected || warn) {
+				const ringGeo = new THREE.EdgesGeometry(
+					new THREE.BoxGeometry(fp.widthM + 0.35, 0.12, fp.depthM + 0.35)
+				);
+				const ring = new THREE.LineSegments(
+					ringGeo,
+					new THREE.LineBasicMaterial({ color: warn ? '#ef4444' : '#38bdf8' })
+				);
+				ring.position.y = 0.08;
+				model.add(ring);
+			}
+
+			buildingGroup!.add(model);
+			buildingMeshes.push(model);
+		});
+	}
+
+	function addPathMesh(group: THREE.Group, p: PathZone, halfW: number, halfL: number, selected: boolean) {
+		const dx = p.x2 - p.x1;
+		const dz = p.z2 - p.z1;
+		const len = Math.max(0.5, Math.hypot(dx, dz));
+		const angle = Math.atan2(dz, dx);
+
+		const tex = createPathArrowTexture(Math.max(1, Math.round(len / 4)));
+		const geo = new THREE.PlaneGeometry(len, p.widthM);
+		geo.rotateX(-Math.PI / 2);
+		const mesh = new THREE.Mesh(
+			geo,
+			new THREE.MeshBasicMaterial({
+				map: tex,
+				transparent: true,
+				depthWrite: false,
+				side: THREE.DoubleSide
+			})
+		);
+		mesh.position.set((p.x1 + p.x2) / 2 - halfW, 0.045, (p.z1 + p.z2) / 2 - halfL);
+		mesh.rotation.y = -angle;
+		mesh.userData = { zoneId: p.id };
+		group.add(mesh);
+
+		if (selected) {
+			const edge = new THREE.LineSegments(
+				new THREE.EdgesGeometry(new THREE.BoxGeometry(len, 0.08, p.widthM)),
+				new THREE.LineBasicMaterial({ color: '#38bdf8' })
+			);
+			edge.position.copy(mesh.position);
+			edge.rotation.y = -angle;
+			group.add(edge);
+		}
+	}
+
+	function addOpenAreaMesh(
+		group: THREE.Group,
+		oa: OpenAreaZone,
+		halfW: number,
+		halfL: number,
+		selected: boolean
+	) {
+		const tex = createOpenAreaTexture(Boolean(oa.isAutoFilled));
+		tex.repeat.set(Math.max(1, Math.round(oa.widthM / 6)), Math.max(1, Math.round(oa.lengthM / 6)));
+		const geo = new THREE.PlaneGeometry(oa.widthM, oa.lengthM);
+		geo.rotateX(-Math.PI / 2);
+		const mesh = new THREE.Mesh(
+			geo,
+			new THREE.MeshBasicMaterial({
+				map: tex,
+				transparent: true,
+				depthWrite: false,
+				side: THREE.DoubleSide
+			})
+		);
+		mesh.position.set(oa.x + oa.widthM / 2 - halfW, 0.03, oa.z + oa.lengthM / 2 - halfL);
+		mesh.userData = { zoneId: oa.id };
+		group.add(mesh);
+
+		const edge = new THREE.LineSegments(
+			new THREE.EdgesGeometry(new THREE.BoxGeometry(oa.widthM, 0.05, oa.lengthM)),
+			new THREE.LineBasicMaterial({
+				color: selected ? '#38bdf8' : oa.isAutoFilled ? '#059669' : '#34d399',
+				transparent: true,
+				opacity: oa.isAutoFilled ? 0.55 : 0.85
+			})
+		);
+		edge.position.copy(mesh.position);
+		group.add(edge);
+	}
+
+	function rebuildZones() {
+		if (!zoneGroup) return;
+		disposeGroupChildren(zoneGroup);
+		const layout = fairStore.activeLayout;
+		const halfW = layout.widthM / 2;
+		const halfL = layout.lengthM / 2;
+
+		for (const oa of layout.openAreas) {
+			addOpenAreaMesh(zoneGroup, oa, halfW, halfL, oa.id === fairStore.selectedZoneId);
+		}
+		for (const p of layout.paths) {
+			addPathMesh(zoneGroup, p, halfW, halfL, p.id === fairStore.selectedZoneId);
+		}
+	}
+
+	function rebuildPreview() {
+		if (!previewGroup) return;
+		disposeGroupChildren(previewGroup);
+
+		const layout = fairStore.activeLayout;
+		const halfW = layout.widthM / 2;
+		const halfL = layout.lengthM / 2;
+
+		if (dropGhostState) {
+			const fp = fairStore.sizeDefaults[dropGhostState.payload.size];
+			const color = dropGhostState.valid ? '#22d3ee' : '#ef4444';
+			const ghost = new THREE.Mesh(
+				new THREE.BoxGeometry(fp.widthM, 2.6, fp.depthM),
+				new THREE.MeshBasicMaterial({
+					color,
+					transparent: true,
+					opacity: 0.45,
+					depthWrite: false
+				})
+			);
+			ghost.position.set(dropGhostState.x - halfW, 1.3, dropGhostState.z - halfL);
+			previewGroup.add(ghost);
+
+			const edge = new THREE.LineSegments(
+				new THREE.EdgesGeometry(new THREE.BoxGeometry(fp.widthM, 2.6, fp.depthM)),
+				new THREE.LineBasicMaterial({ color })
+			);
+			edge.position.copy(ghost.position);
+			previewGroup.add(edge);
+		}
+
+		if (drawingZoneStart && drawingZoneCurrent) {
+			if (fairStore.editTool === 'draw_path') {
+				const sx = snapToGrid(drawingZoneStart.x);
+				const sz = snapToGrid(drawingZoneStart.z);
+				const ex = snapToGrid(drawingZoneCurrent.x);
+				const ez = snapToGrid(drawingZoneCurrent.z);
+				addPathMesh(
+					previewGroup,
+					{ id: 'preview-path', kind: 'Path', x1: sx, z1: sz, x2: ex, z2: ez, widthM: 2.5 },
+					halfW,
+					halfL,
+					true
+				);
+			} else if (fairStore.editTool === 'draw_open_area') {
+				const minX = snapToGrid(Math.min(drawingZoneStart.x, drawingZoneCurrent.x));
+				const minZ = snapToGrid(Math.min(drawingZoneStart.z, drawingZoneCurrent.z));
+				const maxX = snapToGrid(Math.max(drawingZoneStart.x, drawingZoneCurrent.x));
+				const maxZ = snapToGrid(Math.max(drawingZoneStart.z, drawingZoneCurrent.z));
+				if (maxX - minX >= 0.5 && maxZ - minZ >= 0.5) {
+					addOpenAreaMesh(
+						previewGroup,
+						{
+							id: 'preview-open',
+							kind: 'OpenArea',
+							x: minX,
+							z: minZ,
+							widthM: maxX - minX,
+							lengthM: maxZ - minZ
+						},
+						halfW,
+						halfL,
+						true
+					);
+				}
+			}
+		}
+	}
+
+	function updateAgentInstances() {
+		if (!crowdMesh) return;
+		const agents = fairStore.simState.agents;
+		if (fairStore.mode !== 'simulate' || agents.length === 0) {
+			crowdMesh.count = 0;
+			return;
+		}
+		const layout = fairStore.activeLayout;
+		const halfW = layout.widthM / 2;
+		const halfL = layout.lengthM / 2;
+		const count = Math.min(agents.length, MAX_AGENTS);
+		crowdMesh.count = count;
+		for (let i = 0; i < count; i++) {
+			dummy.position.set(agents[i].x - halfW, 0, agents[i].z - halfL);
+			dummy.scale.set(1, 1, 1);
+			dummy.updateMatrix();
+			crowdMesh.setMatrixAt(i, dummy.matrix);
+		}
+		crowdMesh.instanceMatrix.needsUpdate = true;
+	}
+
+	function setCameraView(preset: 'perspective' | 'top') {
+		cameraMode = preset;
+		if (!camera || !controls) return;
+		const span = Math.max(fairStore.activeLayout.widthM, fairStore.activeLayout.lengthM);
+		controls.target.set(0, 0, 0);
+		if (preset === 'top') {
+			camera.position.set(0, span * 1.15, 0.01);
+		} else {
+			camera.position.set(-span * 0.25, span * 0.78, span * 0.92);
+		}
+		controls.update();
+	}
+
+	function clientToLayoutFloor(clientX: number, clientY: number): { x: number; z: number } | null {
+		if (!renderer || !camera) return null;
+		const rect = renderer.domElement.getBoundingClientRect();
+		pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+		pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+		raycaster.setFromCamera(pointerNdc, camera);
+		if (!raycaster.ray.intersectPlane(floorPlane, hitPoint)) return null;
+		return {
+			x: hitPoint.x + fairStore.activeLayout.widthM / 2,
+			z: hitPoint.z + fairStore.activeLayout.lengthM / 2
+		};
+	}
+
+	function pickBuildingAt(clientX: number, clientY: number): string | null {
+		if (!renderer || !camera) return null;
+		const rect = renderer.domElement.getBoundingClientRect();
+		pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+		pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+		raycaster.setFromCamera(pointerNdc, camera);
+		const hits = raycaster.intersectObjects(buildingMeshes, true);
+		if (hits.length === 0) return null;
+		return (hits[0].object.userData?.buildingId as string | undefined) ?? null;
+	}
+
+	function pickZoneAt(clientX: number, clientY: number): string | null {
+		if (!renderer || !camera || !zoneGroup) return null;
+		const rect = renderer.domElement.getBoundingClientRect();
+		pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+		pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+		raycaster.setFromCamera(pointerNdc, camera);
+		const hits = raycaster.intersectObjects(zoneGroup.children, false);
+		for (const hit of hits) {
+			const zid = hit.object.userData?.zoneId as string | undefined;
+			if (zid) return zid;
+		}
+		return null;
+	}
+
+	function handlePointerDown(e: PointerEvent) {
+		if (e.button !== 0 || fairStore.mode !== 'edit') return;
+		pointerDownScreen = { x: e.clientX, y: e.clientY };
+
+		if (fairStore.editTool === 'draw_path' || fairStore.editTool === 'draw_open_area') {
+			const pt = clientToLayoutFloor(e.clientX, e.clientY);
+			if (!pt) return;
+			drawingZoneStart = pt;
+			drawingZoneCurrent = pt;
+			if (controls) controls.enabled = false;
+			rebuildPreview();
+			return;
+		}
+
+		const pickedId = pickBuildingAt(e.clientX, e.clientY);
+		if (pickedId) {
+			fairStore.selectedBuildingId = pickedId;
+			fairStore.selectedZoneId = null;
+			const b = fairStore.activeLayout.buildings.find((item) => item.id === pickedId);
+			const pt = clientToLayoutFloor(e.clientX, e.clientY);
+			if (b && pt) {
+				draggingBuildingId = pickedId;
+				dragOffsetX = b.x - pt.x;
+				dragOffsetZ = b.z - pt.z;
+				if (controls) controls.enabled = false;
+			}
+			return;
+		}
+	}
+
+	function handlePointerMove(e: PointerEvent) {
+		if (fairStore.mode !== 'edit') return;
+
+		if (drawingZoneStart) {
+			const pt = clientToLayoutFloor(e.clientX, e.clientY);
+			if (pt) {
+				drawingZoneCurrent = pt;
+				rebuildPreview();
+			}
+			return;
+		}
+
+		if (draggingBuildingId) {
+			const pt = clientToLayoutFloor(e.clientX, e.clientY);
+			if (pt) {
+				fairStore.moveBuilding(draggingBuildingId, pt.x + dragOffsetX, pt.z + dragOffsetZ);
+			}
+		}
+	}
+
+	function handlePointerUp(e: PointerEvent) {
+		if (drawingZoneStart && drawingZoneCurrent) {
+			if (fairStore.editTool === 'draw_path') {
+				fairStore.addPathZone(
+					drawingZoneStart.x,
+					drawingZoneStart.z,
+					drawingZoneCurrent.x,
+					drawingZoneCurrent.z
+				);
+			} else if (fairStore.editTool === 'draw_open_area') {
+				fairStore.addOpenAreaZone(
+					drawingZoneStart.x,
+					drawingZoneStart.z,
+					drawingZoneCurrent.x,
+					drawingZoneCurrent.z
+				);
+			}
+			drawingZoneStart = null;
+			drawingZoneCurrent = null;
+			rebuildPreview();
+		} else if (
+			!draggingBuildingId &&
+			pointerDownScreen &&
+			fairStore.editTool === 'select' &&
+			fairStore.mode === 'edit' &&
+			Math.hypot(e.clientX - pointerDownScreen.x, e.clientY - pointerDownScreen.y) < 5
+		) {
+			const zid = pickZoneAt(e.clientX, e.clientY);
+			fairStore.selectedBuildingId = null;
+			fairStore.selectedZoneId = zid;
+		}
+
+		draggingBuildingId = null;
+		pointerDownScreen = null;
+		if (controls) controls.enabled = true;
+	}
+
+	function handleDragOver(e: DragEvent) {
+		if (fairStore.mode !== 'edit') return;
+		const payload = fairStore.activeDragItem;
+		if (!payload) return;
+		e.preventDefault();
+		if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+
+		const pt = clientToLayoutFloor(e.clientX, e.clientY);
+		if (!pt) {
+			dropGhostState = null;
+			rebuildPreview();
+			return;
+		}
+
+		const fp = fairStore.sizeDefaults[payload.size];
+		const snapped = clampBuildingCenter(
+			snapToGrid(pt.x),
+			snapToGrid(pt.z),
+			fp.widthM,
+			fp.depthM,
+			fairStore.activeLayout.widthM,
+			fairStore.activeLayout.lengthM
+		);
+		const valid = canPlaceBuilding(
+			{ x: snapped.x, z: snapped.z, widthM: fp.widthM, depthM: fp.depthM },
+			fairStore.activeLayout,
+			fairStore.sizeDefaults
+		);
+
+		dropGhostState = { payload, x: snapped.x, z: snapped.z, valid };
+		rebuildPreview();
+	}
+
+	function handleDragLeave() {
+		dropGhostState = null;
+		rebuildPreview();
+	}
+
+	function handleDrop(e: DragEvent) {
+		e.preventDefault();
+		let payload = fairStore.activeDragItem;
+		if (!payload && e.dataTransfer) {
+			const raw = e.dataTransfer.getData('application/json');
+			if (raw) {
+				try {
+					payload = JSON.parse(raw) as PaletteDragPayload;
+				} catch {
+					payload = null;
+				}
+			}
+		}
+
+		if (payload && fairStore.mode === 'edit') {
+			const pt = clientToLayoutFloor(e.clientX, e.clientY);
+			if (pt) {
+				fairStore.addBuilding(payload, pt.x, pt.z);
+			}
+		}
+
+		dropGhostState = null;
+		fairStore.activeDragItem = null;
+		rebuildPreview();
+	}
+
+	function handleKeyDown(e: KeyboardEvent) {
+		if (fairStore.mode !== 'edit') return;
+		const tag = (e.target as HTMLElement | null)?.tagName;
+		if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+		if (e.key === 'Delete' || e.key === 'Backspace') {
+			if (fairStore.selectedBuildingId) {
+				fairStore.deleteBuilding(fairStore.selectedBuildingId);
+			} else if (fairStore.selectedZoneId) {
+				fairStore.deleteZone(fairStore.selectedZoneId);
+			}
+		}
+	}
+
+	onMount(() => {
+		if (!hostEl) return;
+
+		scene = new THREE.Scene();
+		scene.background = new THREE.Color('#060c19');
+		scene.fog = new THREE.FogExp2('#060c19', 0.0045);
+
+		const w = hostEl.clientWidth || 800;
+		const h = hostEl.clientHeight || 500;
+		camera = new THREE.PerspectiveCamera(45, w / h, 0.5, 450);
+
+		renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+		renderer.setSize(w, h);
+		renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+		hostEl.appendChild(renderer.domElement);
+
+		controls = new OrbitControls(camera, renderer.domElement);
+		controls.enableDamping = true;
+		controls.dampingFactor = 0.08;
+		controls.maxPolarAngle = Math.PI * 0.47;
+		controls.minDistance = 12;
+		controls.maxDistance = 190;
+
+		scene.add(new THREE.AmbientLight('#9ec5f8', 0.85));
+		const moon = new THREE.DirectionalLight('#e0f2fe', 0.9);
+		moon.position.set(-28, 55, 24);
+		scene.add(moon);
+
+		worldGroup = new THREE.Group();
+		zoneGroup = new THREE.Group();
+		buildingGroup = new THREE.Group();
+		previewGroup = new THREE.Group();
+		scene.add(worldGroup, zoneGroup, buildingGroup, previewGroup);
+
+		const agentGeo = new THREE.CapsuleGeometry(0.28, 0.82, 4, 8);
+		agentGeo.translate(0, 0.7, 0);
+		const agentMat = new THREE.MeshStandardMaterial({ color: '#38bdf8', roughness: 0.45 });
+		crowdMesh = new THREE.InstancedMesh(agentGeo, agentMat, MAX_AGENTS);
+		crowdMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+		crowdMesh.count = 0;
+		scene.add(crowdMesh);
+
+		// Winter snow atmosphere
+		const snowCount = 700;
+		const snowPos = new Float32Array(snowCount * 3);
+		for (let i = 0; i < snowCount; i++) {
+			snowPos[i * 3] = (Math.random() - 0.5) * 120;
+			snowPos[i * 3 + 1] = Math.random() * 48;
+			snowPos[i * 3 + 2] = (Math.random() - 0.5) * 120;
+		}
+		const snowGeo = new THREE.BufferGeometry();
+		snowGeo.setAttribute('position', new THREE.BufferAttribute(snowPos, 3));
+		const snowMat = new THREE.PointsMaterial({
+			color: '#e0f2fe',
+			size: 0.32,
+			transparent: true,
+			opacity: 0.5,
+			depthWrite: false
+		});
+		snowPoints = new THREE.Points(snowGeo, snowMat);
+		scene.add(snowPoints);
+
+		setCameraView('perspective');
+		rebuildWorld();
+		rebuildBuildings();
+		rebuildZones();
+
+		const ro = new ResizeObserver((entries) => {
+			if (!renderer || !camera) return;
+			for (const entry of entries) {
+				const cw = Math.max(100, entry.contentRect.width);
+				const ch = Math.max(100, entry.contentRect.height);
+				camera.aspect = cw / ch;
+				camera.updateProjectionMatrix();
+				renderer.setSize(cw, ch);
+			}
+		});
+		ro.observe(hostEl);
+
+		const startTime = performance.now();
+		let lastTime = startTime;
+		const animate = () => {
+			rafId = requestAnimationFrame(animate);
+			const now = performance.now();
+			const dt = Math.min(0.05, (now - lastTime) / 1000);
+			const elapsed = (now - startTime) / 1000;
+			lastTime = now;
+
+			controls?.update();
+
+			for (let i = 0; i < heaterLights.length; i++) {
+				heaterLights[i].intensity = 20 + Math.sin(elapsed * 3.5 + i) * 4;
+			}
+			for (let i = 0; i < spotBeams.length; i++) {
+				spotBeams[i].rotation.z = Math.sin(elapsed * 0.7 + i * 2.1) * 0.3;
+			}
+			if (snowPoints) {
+				const attr = snowPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
+				for (let i = 0; i < attr.count; i++) {
+					let x = attr.getX(i) - 0.8 * dt;
+					let y = attr.getY(i) - 3.2 * dt;
+					if (y < 0) y = 48;
+					if (x < -60) x = 60;
+					attr.setXY(i, x, y);
+				}
+				attr.needsUpdate = true;
+			}
+
+			if (renderer && scene && camera) {
+				renderer.render(scene, camera);
+			}
+		};
+		animate();
+
+		return () => {
+			cancelAnimationFrame(rafId);
+			ro.disconnect();
+			controls?.dispose();
+			disposeGroupChildren(worldGroup);
+			disposeGroupChildren(buildingGroup);
+			disposeGroupChildren(zoneGroup);
+			disposeGroupChildren(previewGroup);
+			for (const t of disposableTextures) t.dispose();
+			agentGeo.dispose();
+			agentMat.dispose();
+			snowGeo.dispose();
+			snowMat.dispose();
+			renderer?.dispose();
+			renderer?.domElement.remove();
+		};
+	});
+
+	$effect(() => {
+		void fairStore.activeLayout.id;
+		void fairStore.activeLayout.widthM;
+		void fairStore.activeLayout.lengthM;
+		rebuildWorld();
+	});
+
+	$effect(() => {
+		void fairStore.activeLayout.buildings;
+		void fairStore.sizeDefaults;
+		void fairStore.selectedBuildingId;
+		rebuildBuildings();
+	});
+
+	$effect(() => {
+		void fairStore.activeLayout.paths;
+		void fairStore.activeLayout.openAreas;
+		void fairStore.selectedZoneId;
+		rebuildZones();
+	});
+
+	$effect(() => {
+		void fairStore.simState.agents;
+		void fairStore.mode;
+		updateAgentInstances();
+	});
+</script>
+
+<svelte:window onkeydown={handleKeyDown} />
+
+<div
+	class="canvas-shell"
+	class:drawing={fairStore.mode === 'edit' && fairStore.editTool !== 'select'}
+	role="region"
+	aria-label="3D Winter Fair Layout Canvas"
+	bind:this={hostEl}
+	onpointerdown={handlePointerDown}
+	onpointermove={handlePointerMove}
+	onpointerup={handlePointerUp}
+	onpointercancel={handlePointerUp}
+	ondragover={handleDragOver}
+	ondragleave={handleDragLeave}
+	ondrop={handleDrop}
+>
+	<div class="hud-top-left">
+		<span class="pill pill-info">{fairStore.activeLayout.name}</span>
+		<span class="pill mono">
+			{formatDimensions(
+				fairStore.activeLayout.widthM,
+				fairStore.activeLayout.lengthM,
+				fairStore.unit,
+				1
+			)}
+		</span>
+		{#if fairStore.mode === 'edit'}
+			<span class="pill">Snap: 0.5 m · Drag items or draw zones</span>
+		{:else}
+			<span class="pill pill-safe">Simulate Mode (Read-Only Layout)</span>
+		{/if}
+	</div>
+
+	<div class="hud-top-right">
+		<button
+			class="cam-btn"
+			class:active={cameraMode === 'perspective'}
+			onclick={() => setCameraView('perspective')}
+		>
+			3D View
+		</button>
+		<button
+			class="cam-btn"
+			class:active={cameraMode === 'top'}
+			onclick={() => setCameraView('top')}
+		>
+			Top-Down
+		</button>
+	</div>
+
+	<div class="zone-legend">
+		<div class="leg-item">
+			<span class="swatch swatch-path">↔</span>
+			<span>Path <small>(1D: Forward &amp; Backward)</small></span>
+		</div>
+		<div class="leg-item">
+			<span class="swatch swatch-open">✛</span>
+			<span>Open Area <small>(2D: Any Direction)</small></span>
+		</div>
+		<div class="leg-item">
+			<span class="swatch swatch-auto"></span>
+			<span>Unassigned <small>(Auto-fills as Open Area on Simulate)</small></span>
+		</div>
+	</div>
+
+	{#if fairStore.mode === 'edit'}
+		<div class="hint">
+			{#if fairStore.editTool === 'select'}
+				Drag item from palette · Click &amp; drag building to move · Right-drag to pan · Delete key removes selected
+			{:else if fairStore.editTool === 'draw_path'}
+				Press, hold, and drag on the floor to draw a bidirectional Path strip
+			{:else}
+				Press, hold, and drag on the floor to draw an omnidirectional Open Area
+			{/if}
+		</div>
+	{/if}
+</div>
+
+<style>
+	.canvas-shell {
+		position: relative;
+		width: 100%;
+		height: 100%;
+		overflow: hidden;
+		background: #060c19;
+	}
+
+	.canvas-shell.drawing {
+		cursor: crosshair;
+	}
+
+	.hud-top-left {
+		position: absolute;
+		top: 12px;
+		left: 12px;
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+		z-index: 6;
+		pointer-events: none;
+	}
+
+	.hud-top-right {
+		position: absolute;
+		top: 12px;
+		right: 12px;
+		display: flex;
+		gap: 6px;
+		z-index: 6;
+	}
+
+	.cam-btn {
+		padding: 5px 10px;
+		border-radius: 7px;
+		font-size: 11px;
+		font-weight: 600;
+		background: rgba(12, 19, 34, 0.88);
+		border: 1px solid var(--border-strong);
+		color: var(--text-secondary);
+		backdrop-filter: blur(8px);
+	}
+
+	.cam-btn.active {
+		color: #fff;
+		border-color: var(--accent-cyan);
+		background: rgba(56, 189, 248, 0.16);
+	}
+
+	.zone-legend {
+		position: absolute;
+		bottom: 14px;
+		left: 14px;
+		display: flex;
+		flex-wrap: wrap;
+		gap: 12px;
+		padding: 7px 11px;
+		border-radius: 9px;
+		background: rgba(12, 19, 34, 0.9);
+		border: 1px solid var(--border-strong);
+		backdrop-filter: blur(8px);
+		font-size: 11px;
+		z-index: 6;
+		pointer-events: none;
+	}
+
+	.leg-item {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		color: var(--text-primary);
+	}
+
+	.leg-item small {
+		color: var(--text-secondary);
+		font-size: 10px;
+	}
+
+	.swatch {
+		width: 18px;
+		height: 14px;
+		border-radius: 3px;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		font-size: 10px;
+		font-weight: 700;
+	}
+
+	.swatch-path {
+		background: rgba(245, 158, 11, 0.35);
+		border: 1px solid #fbbf24;
+		color: #fef3c7;
+	}
+
+	.swatch-open {
+		background: rgba(16, 185, 129, 0.28);
+		border: 1px solid #34d399;
+		color: #d1fae5;
+	}
+
+	.swatch-auto {
+		background: rgba(20, 30, 51, 0.85);
+		border: 1px dashed #059669;
+	}
+
+	.hint {
+		position: absolute;
+		bottom: 14px;
+		right: 14px;
+		padding: 5px 10px;
+		border-radius: 7px;
+		background: rgba(12, 19, 34, 0.82);
+		border: 1px solid var(--border);
+		font-size: 11px;
+		color: var(--text-secondary);
+		pointer-events: none;
+		z-index: 6;
+	}
+</style>

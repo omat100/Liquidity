@@ -1,98 +1,87 @@
 <script lang="ts">
-	import type { AppMode, VenueLayout } from '#lib/types/markettwin.js';
-
-	interface Props {
-		presets: VenueLayout[];
-		selectedPresetId: string;
-		mode: AppMode;
-		isRunning: boolean;
-		cedarAllowed: boolean;
-		railOpen: boolean;
-		onSelectPreset: (id: string) => void;
-		onModeChange: (mode: AppMode) => void;
-		onRunStressTest: () => void;
-		onLoadSampleDiff: () => void;
-		onToggleRail: () => void;
-	}
-
-	let {
-		presets,
-		selectedPresetId,
-		mode,
-		isRunning,
-		cedarAllowed,
-		railOpen,
-		onSelectPreset,
-		onModeChange,
-		onRunStressTest,
-		onLoadSampleDiff,
-		onToggleRail
-	}: Props = $props();
+	import { fairStore } from '#lib/stores/fairStore.svelte.js';
+	import { formatDimensions } from '#lib/utils/units.js';
 </script>
 
 <header class="topbar">
 	<div class="brand-group">
 		<div class="logo">
 			<span class="logo-dot"></span>
-			<span class="logo-text">MarketTwin</span>
+			<span class="logo-text">WinterFair</span>
 		</div>
 
-		<select
-			class="preset-select"
-			value={selectedPresetId}
-			aria-label="Select winter market preset"
-			onchange={(e) => onSelectPreset((e.currentTarget as HTMLSelectElement).value)}
+		<button
+			type="button"
+			class="layout-btn"
+			onclick={() => (fairStore.setupModalOpen = true)}
 		>
-			{#each presets as p}
-				<option value={p.id}>{p.name}</option>
-			{/each}
-		</select>
+			<span>Presets / Custom</span>
+			<span class="mono dims">
+				{formatDimensions(
+					fairStore.activeLayout.widthM,
+					fairStore.activeLayout.lengthM,
+					fairStore.unit,
+					0
+				)}
+			</span>
+		</button>
+
+		{#if fairStore.mode === 'simulate'}
+			<select
+				class="layout-select"
+				value={fairStore.activeLayoutId}
+				aria-label="Switch saved layout"
+				onchange={(e) => fairStore.selectLayout((e.currentTarget as HTMLSelectElement).value)}
+			>
+				{#each fairStore.savedLayouts as item (item.id)}
+					<option value={item.id}>{item.name}</option>
+				{/each}
+			</select>
+		{/if}
 	</div>
 
-	<nav class="mode-switch" aria-label="View mode">
+	<nav class="mode-switch" aria-label="Editor or Simulate mode">
 		<button
+			type="button"
 			class="mode-btn"
-			class:active={mode === 'replay'}
-			onclick={() => onModeChange('replay')}
+			class:active={fairStore.mode === 'edit'}
+			onclick={() => fairStore.setMode('edit')}
 		>
-			3D Replay
+			Edit Layout
 		</button>
 		<button
+			type="button"
 			class="mode-btn"
-			class:active={mode === 'editor'}
-			onclick={() => onModeChange('editor')}
+			class:active={fairStore.mode === 'simulate'}
+			onclick={() => fairStore.setMode('simulate')}
 		>
-			2D Design
-		</button>
-		<button
-			class="mode-btn"
-			class:active={mode === 'diff'}
-			onclick={() => onModeChange('diff')}
-		>
-			Before / After Diff
+			Simulate
 		</button>
 	</nav>
 
 	<div class="actions">
-		<span class="pill {cedarAllowed ? 'pill-safe' : 'pill-danger'} cedar-pill">
-			{cedarAllowed ? 'Cedar OK' : 'Cedar Alert'}
-		</span>
+		{#if fairStore.ultraLargeWarnings.length > 0}
+			<span class="pill pill-amber">
+				⚠ {fairStore.ultraLargeWarnings.length} ultraLarge warning
+			</span>
+		{/if}
 
-		<button class="btn-secondary" onclick={onLoadSampleDiff} disabled={isRunning}>
-			See Safe Fix
-		</button>
-
-		<button class="btn-primary" onclick={onRunStressTest} disabled={isRunning}>
-			{isRunning ? 'Simulating…' : 'Run 400-Scenario Test'}
-		</button>
-
-		<button
-			class="btn-icon"
-			title={railOpen ? 'Collapse inspector panel' : 'Open inspector panel'}
-			onclick={onToggleRail}
-		>
-			{railOpen ? '⟩' : '⟨'}
-		</button>
+		<div class="unit-toggle" role="group" aria-label="Unit toggle">
+			<button
+				type="button"
+				class:active={fairStore.unit === 'm'}
+				onclick={() => (fairStore.unit = 'm')}
+			>
+				m
+			</button>
+			<button
+				type="button"
+				class:active={fairStore.unit === 'ft'}
+				onclick={() => (fairStore.unit = 'ft')}
+			>
+				ft
+			</button>
+		</div>
 	</div>
 </header>
 
@@ -113,7 +102,7 @@
 	.brand-group {
 		display: flex;
 		align-items: center;
-		gap: 12px;
+		gap: 10px;
 		min-width: 0;
 	}
 
@@ -134,14 +123,35 @@
 		box-shadow: 0 0 12px rgba(249, 115, 22, 0.8);
 	}
 
-	.preset-select {
+	.layout-btn {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		background: var(--bg-card);
+		border: 1px solid var(--border-strong);
+		border-radius: 8px;
+		padding: 5px 10px;
+		font-size: 12px;
+		font-weight: 600;
+	}
+
+	.layout-btn:hover {
+		border-color: var(--accent-cyan);
+	}
+
+	.dims {
+		font-size: 11px;
+		color: var(--accent-cyan);
+	}
+
+	.layout-select {
 		background: var(--bg-card);
 		border: 1px solid var(--border-strong);
 		border-radius: 8px;
 		padding: 6px 10px;
 		font-size: 12px;
 		font-weight: 500;
-		max-width: 240px;
+		max-width: 220px;
 		outline: none;
 	}
 
@@ -154,7 +164,7 @@
 	}
 
 	.mode-btn {
-		padding: 5px 12px;
+		padding: 5px 14px;
 		border-radius: 6px;
 		font-size: 12px;
 		font-weight: 600;
@@ -178,58 +188,24 @@
 		gap: 8px;
 	}
 
-	.btn-primary {
-		background: linear-gradient(135deg, #f59e0b, #ea580c);
-		color: #fff;
-		font-weight: 600;
-		font-size: 12px;
-		padding: 7px 14px;
-		border-radius: 8px;
-		box-shadow: 0 2px 12px rgba(234, 88, 12, 0.35);
-		transition: filter 0.15s ease;
-		white-space: nowrap;
-	}
-
-	.btn-primary:hover:not(:disabled) {
-		filter: brightness(1.08);
-	}
-
-	.btn-secondary {
-		background: rgba(56, 189, 248, 0.12);
-		border: 1px solid rgba(56, 189, 248, 0.38);
-		color: #bae6fd;
-		font-weight: 600;
-		font-size: 12px;
-		padding: 6px 12px;
-		border-radius: 8px;
-		white-space: nowrap;
-	}
-
-	.btn-secondary:hover:not(:disabled) {
-		background: rgba(56, 189, 248, 0.2);
-	}
-
-	.btn-icon {
-		width: 30px;
-		height: 30px;
-		border-radius: 7px;
-		border: 1px solid var(--border);
+	.unit-toggle {
+		display: flex;
 		background: var(--bg-card);
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		padding: 2px;
+	}
+
+	.unit-toggle button {
+		padding: 4px 10px;
+		border-radius: 6px;
+		font-size: 11px;
+		font-weight: 700;
 		color: var(--text-secondary);
-		font-size: 14px;
 	}
 
-	.btn-icon:hover {
+	.unit-toggle button.active {
+		background: var(--bg-elevated);
 		color: #fff;
-		border-color: var(--border-strong);
-	}
-
-	@media (max-width: 1080px) {
-		.cedar-pill {
-			display: none;
-		}
-		.preset-select {
-			max-width: 165px;
-		}
 	}
 </style>
