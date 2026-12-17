@@ -1,11 +1,9 @@
 <script lang="ts">
-	import BuildingPalette from '#lib/components/BuildingPalette.svelte';
+	import EditSidebar from '#lib/components/EditSidebar.svelte';
 	import FairCanvas3D from '#lib/components/FairCanvas3D.svelte';
 	import LayoutSetupModal from '#lib/components/LayoutSetupModal.svelte';
 	import SimulatePanel from '#lib/components/SimulatePanel.svelte';
-	import SizeEditorPanel from '#lib/components/SizeEditorPanel.svelte';
 	import TopBar from '#lib/components/TopBar.svelte';
-	import ZoneToolbar from '#lib/components/ZoneToolbar.svelte';
 	import { fairStore } from '#lib/stores/fairStore.svelte.js';
 </script>
 
@@ -22,11 +20,7 @@
 		</main>
 
 		{#if fairStore.mode === 'edit'}
-			<aside class="edit-rail">
-				<BuildingPalette />
-				<ZoneToolbar />
-				<SizeEditorPanel />
-			</aside>
+			<EditSidebar />
 		{:else}
 			<SimulatePanel />
 		{/if}
@@ -56,16 +50,6 @@
 		flex: 1;
 		min-width: 0;
 		min-height: 0;
-	}
-
-	.edit-rail {
-		width: 320px;
-		flex-shrink: 0;
-		background: var(--bg-panel);
-		border-left: 1px solid var(--border);
-		display: flex;
-		flex-direction: column;
-		overflow-y: auto;
 	}
 
 	.toast {
