@@ -3,8 +3,7 @@
 	import type { BuildingType, PaletteDragPayload, Size } from '#lib/types/fair.js';
 	import {
 		SIZE_OPTIONS,
-		formatDimensions,
-		isUltraLargeDisallowed
+		formatDimensions
 	} from '#lib/utils/units.js';
 
 	interface PaletteEntry {
@@ -168,73 +167,6 @@
 			</div>
 		{/each}
 	</div>
-
-	{#if fairStore.selectedBuilding}
-		{@const sel = fairStore.selectedBuilding}
-		{@const selFp = fairStore.sizeDefaults[sel.size]}
-		{@const selWarn = isUltraLargeDisallowed(sel)}
-		<div class="selected-box">
-			<div class="sec-head">
-				<span>Selected Object</span>
-				<span class="mono tag">{sel.buildingType}</span>
-			</div>
-
-			<label class="field-row">
-				<span>Label</span>
-				<input
-					type="text"
-					value={sel.label}
-					oninput={(e) =>
-						fairStore.updateBuildingProperties(sel.id, {
-							label: (e.currentTarget as HTMLInputElement).value
-						})}
-				/>
-			</label>
-
-			<label class="field-row">
-				<span>Size ({formatDimensions(selFp.widthM, selFp.depthM, fairStore.unit, 1)})</span>
-				<select
-					value={sel.size}
-					onchange={(e) =>
-						fairStore.updateBuildingProperties(sel.id, {
-							size: (e.currentTarget as HTMLSelectElement).value as Size
-						})}
-				>
-					{#each SIZE_OPTIONS as opt}
-						<option value={opt.value}>{opt.value}</option>
-					{/each}
-				</select>
-			</label>
-
-			{#if sel.buildingType === 'HeaterTent' && sel.size === 'ultraLarge'}
-				<label class="sit-check">
-					<input
-						type="checkbox"
-						checked={Boolean(sel.isSittingArea)}
-						onchange={(e) =>
-							fairStore.updateBuildingProperties(sel.id, {
-								isSittingArea: (e.currentTarget as HTMLInputElement).checked
-							})}
-					/>
-					<span>Mark as Sitting Area (clears ultraLarge warning)</span>
-				</label>
-			{/if}
-
-			{#if selWarn}
-				<div class="ultra-warn">
-					⚠ <strong>ultraLarge</strong> is meant for sitting areas.
-				</div>
-			{/if}
-
-			<button
-				type="button"
-				class="delete-btn"
-				onclick={() => fairStore.deleteBuilding(sel.id)}
-			>
-				Delete Object
-			</button>
-		</div>
-	{/if}
 </section>
 
 <style>
@@ -354,9 +286,7 @@
 		color: var(--text-secondary);
 	}
 
-	.size-select-wrap select,
-	.field-row select,
-	.field-row input {
+	.size-select-wrap select {
 		background: rgba(8, 13, 24, 0.75);
 		border: 1px solid var(--border-strong);
 		border-radius: 6px;
@@ -378,52 +308,5 @@
 		background: rgba(245, 158, 11, 0.14);
 		border: 1px solid rgba(245, 158, 11, 0.45);
 		color: #fde68a;
-	}
-
-	.selected-box {
-		margin-top: 2px;
-		padding: 9px 10px;
-		border-radius: 9px;
-		background: rgba(56, 189, 248, 0.08);
-		border: 1px solid rgba(56, 189, 248, 0.35);
-		display: flex;
-		flex-direction: column;
-		gap: 8px;
-	}
-
-	.tag {
-		color: var(--accent-cyan);
-		font-size: 10px;
-	}
-
-	.field-row {
-		display: flex;
-		flex-direction: column;
-		gap: 3px;
-		font-size: 11px;
-		color: var(--text-secondary);
-	}
-
-	.sit-check {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		font-size: 11px;
-		color: #a7f3d0;
-		cursor: pointer;
-	}
-
-	.delete-btn {
-		padding: 6px;
-		border-radius: 7px;
-		background: rgba(239, 68, 68, 0.16);
-		border: 1px solid rgba(239, 68, 68, 0.45);
-		color: #fecaca;
-		font-size: 11px;
-		font-weight: 600;
-	}
-
-	.delete-btn:hover {
-		background: rgba(239, 68, 68, 0.28);
 	}
 </style>
