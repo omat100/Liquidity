@@ -23,6 +23,7 @@ namespace ai {
             void addShop(std::unique_ptr<object::Building>);
             size_t getTotalShops();
             object::Building* getRandomShop();
+            bool contains(const object::Building* building) const;
             void reset();
             // std::unique_ptr<object::Building> transferPerson(size_t index);
     };

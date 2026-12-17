@@ -14,6 +14,13 @@ namespace object {
         state = waypoints.empty() ? State::Arrived : State::Moving;
     }
 
+    void People::clearTarget() {
+        target = nullptr;
+        state = State::Idle;
+        waypoints.clear();
+        waypointIndex = 0;
+    }
+
     void People::update(float dt) {
         if (state != State::Moving || dt <= 0.0f) return;
 

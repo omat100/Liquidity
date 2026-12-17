@@ -5,6 +5,9 @@
 
 namespace ai{
     void CrowdManager::addPerson(std::unique_ptr<object::People> person) {
+        if (person && person->getTarget() != nullptr) {
+            person->clearTarget();
+        }
         people.push_back(std::move(person));
     }
     size_t CrowdManager::getTotalPeople() {
@@ -47,7 +50,14 @@ namespace ai{
     }
     void CrowdManager::assignRandomShops(const navigation::Road& road) {
         for (size_t i = 0; i < people.size(); ++i) {
-            if (people[i] && people[i]->getTarget() == nullptr) {
+            if (!people[i]) continue;
+
+            if (people[i]->getTarget() != nullptr &&
+                !ShopManager::getInstance().contains(people[i]->getTarget())) {
+                people[i]->clearTarget();
+            }
+
+            if (people[i]->getTarget() == nullptr) {
                 assignRandomShop(i, road);
             }
         }
@@ -64,6 +74,11 @@ namespace ai{
 
             if (person->hasArrived() && person->getTarget() != nullptr) {
                 object::Building* building = person->getTarget();
+                if (!ShopManager::getInstance().contains(building)) {
+                    person->clearTarget();
+                    ++i;
+                    continue;
+                }
                 building->add(std::move(people[i]));
                 people.erase(people.begin() + i);
             } else {

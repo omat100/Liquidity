@@ -16,5 +16,13 @@ namespace ai {
         std::uniform_int_distribution<size_t> dist(0, shops.size() - 1);
         return shops[dist(rng)].get();
     }
+    bool ShopManager::contains(const object::Building* building) const {
+        if (!building) return false;
+
+        for (const auto& shop : shops) {
+            if (shop.get() == building) return true;
+        }
+        return false;
+    }
     void ShopManager::reset() { shops.clear(); }
 }

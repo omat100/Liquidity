@@ -24,6 +24,7 @@ namespace object {
             : transform(transform), Object(transform) {}
 
             void assignBuilding(Building* building, std::vector<math::Vector2> route);
+            void clearTarget();
             void update(float dt);
             bool hasArrived() const { return state == State::Arrived; }
             Building* getTarget() const { return target; }
