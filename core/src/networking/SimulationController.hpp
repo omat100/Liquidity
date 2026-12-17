@@ -47,7 +47,6 @@ namespace networking {
         navigation::Road road;
         std::unordered_map<object::Building*, BuildingInfo> buildings;
         std::unordered_map<std::string, object::Building*> buildingById;
-        std::unordered_map<object::People*, std::string> userIds;
         std::unordered_map<std::string, object::People*> userById;
         std::vector<PathInfo> paths;
         std::vector<OpenAreaInfo> openAreas;

@@ -133,11 +133,12 @@ namespace networking {
         }
     };
 
-    WebSocketServer::WebSocketServer(std::uint16_t port)
+    WebSocketServer::WebSocketServer(std::uint16_t port, unsigned tickMs)
         : stateStrand(asio::make_strand(ioContext)),
           acceptor(ioContext),
           tickTimer(ioContext),
-          lastTick(std::chrono::steady_clock::now()) {
+          lastTick(std::chrono::steady_clock::now()),
+          tickMs(tickMs == 0 ? 33 : tickMs) {
         const tcp::endpoint endpoint(tcp::v4(), port);
         acceptor.open(endpoint.protocol());
         acceptor.set_option(asio::socket_base::reuse_address(true));
@@ -178,7 +179,7 @@ namespace networking {
     }
 
     void WebSocketServer::startTick() {
-        tickTimer.expires_after(std::chrono::milliseconds(100));
+        tickTimer.expires_after(std::chrono::milliseconds(tickMs));
         tickTimer.async_wait(asio::bind_executor(stateStrand,
             [this](beast::error_code error) {
                 if (error) return;

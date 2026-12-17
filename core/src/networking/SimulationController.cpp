@@ -5,11 +5,67 @@
 #include "../objects/Building.hpp"
 #include "../objects/People.hpp"
 
+#include <charconv>
+#include <cmath>
+#include <cstdio>
 #include <exception>
 #include <memory>
 
 namespace networking {
     namespace {
+        void appendUInt(std::string& out, std::uint64_t value) {
+            char buffer[24];
+            auto result = std::to_chars(buffer, buffer + sizeof(buffer), value);
+            out.append(buffer, result.ptr);
+        }
+
+        void appendFloat(std::string& out, float value) {
+            if (!std::isfinite(value)) {
+                out.push_back('0');
+                return;
+            }
+            char buffer[32];
+            auto result = std::to_chars(buffer, buffer + sizeof(buffer), value,
+                                        std::chars_format::fixed, 3);
+            if (result.ec != std::errc()) {
+                out.push_back('0');
+                return;
+            }
+            size_t length = static_cast<size_t>(result.ptr - buffer);
+            while (length > 1 && buffer[length - 1] == '0') --length;
+            if (length > 1 && buffer[length - 1] == '.') --length;
+            if (length == 2 && buffer[0] == '-' && buffer[1] == '0') {
+                out.push_back('0');
+                return;
+            }
+            out.append(buffer, length);
+        }
+
+        void appendJsonString(std::string& out, const std::string& value) {
+            out.push_back('"');
+            for (unsigned char character : value) {
+                switch (character) {
+                    case '"': out += "\\\""; break;
+                    case '\\': out += "\\\\"; break;
+                    case '\b': out += "\\b"; break;
+                    case '\f': out += "\\f"; break;
+                    case '\n': out += "\\n"; break;
+                    case '\r': out += "\\r"; break;
+                    case '\t': out += "\\t"; break;
+                    default:
+                        if (character < 0x20) {
+                            char buffer[7];
+                            std::snprintf(buffer, sizeof(buffer), "\\u%04x",
+                                          static_cast<unsigned>(character));
+                            out += buffer;
+                        } else {
+                            out.push_back(static_cast<char>(character));
+                        }
+                }
+            }
+            out.push_back('"');
+        }
+
         double numberOr(const boost::json::object& object, const char* key, double fallback) {
             auto it = object.find(key);
             if (it == object.end()) return fallback;
@@ -61,11 +117,9 @@ namespace networking {
         for (const auto& personPtr : people) {
             if (!personPtr) continue;
             const object::People* person = personPtr.get();
-            const object::People* lookupKey = person;
-            auto idIt = userIds.find(const_cast<object::People*>(lookupKey));
 
             boost::json::object entry;
-            entry["id"] = idIt != userIds.end() ? idIt->second : std::string("unknown");
+            entry["id"] = person->getId();
             entry["x"] = person->getPosition().x;
             entry["y"] = person->getPosition().y;
 
@@ -163,18 +217,58 @@ namespace networking {
 
     std::string SimulationController::tick(float dt) {
         if (simulationStatus != "running") return "";
-        if (ai::CrowdManager::getInstance().getPeople().empty()) return "";
+        const auto& people = ai::CrowdManager::getInstance().getPeople();
+        if (people.empty()) return "";
 
         ai::CrowdManager::getInstance().update(dt);
         ++tickCount;
         ++seq;
 
-        boost::json::object message;
-        message["type"] = "simulation.tick";
-        message["seq"] = seq;
-        message["tick"] = tickCount;
-        message["users"] = usersJson();
-        return boost::json::serialize(message);
+        std::string message;
+        message.reserve(128 + people.size() * 64);
+        message += "{\"type\":\"simulation.tick\",\"seq\":";
+        appendUInt(message, seq);
+        message += ",\"tick\":";
+        appendUInt(message, tickCount);
+        message += ",\"users\":[";
+
+        bool first = true;
+        for (const auto& personPtr : people) {
+            if (!personPtr) continue;
+            const object::People* person = personPtr.get();
+            if (!first) message.push_back(',');
+            first = false;
+
+            message += "{\"id\":";
+            appendJsonString(message, person->getId());
+            message += ",\"x\":";
+            appendFloat(message, person->getPosition().x);
+            message += ",\"y\":";
+            appendFloat(message, person->getPosition().y);
+
+            object::Building* target = person->getTarget();
+            message += ",\"targetBuildingId\":";
+            if (target) {
+                auto buildingIt = buildings.find(target);
+                if (buildingIt != buildings.end()) {
+                    appendJsonString(message, buildingIt->second.id);
+                } else {
+                    message += "null";
+                }
+            } else {
+                message += "null";
+            }
+
+            message += ",\"state\":";
+            if (target) {
+                message += person->hasArrived() ? "\"arrived\"" : "\"moving\"";
+            } else {
+                message += "\"idle\"";
+            }
+            message.push_back('}');
+        }
+        message += "]}";
+        return message;
     }
 
     SimulationController::Response SimulationController::handleMessage(const std::string& text) {
@@ -224,7 +318,6 @@ namespace networking {
             }
             if (type == "simulation.reset") {
                 ai::CrowdManager::getInstance().reset();
-                userIds.clear();
                 userById.clear();
                 simulationStatus = "idle";
                 tickCount = 0;
@@ -243,8 +336,8 @@ namespace networking {
                 auto person = std::make_unique<object::People>(
                     math::Transform{{static_cast<float>(x), static_cast<float>(y)}, {0.0f, 0.0f}});
                 object::People* pointer = person.get();
+                pointer->setId(id);
                 ai::CrowdManager::getInstance().addPerson(std::move(person));
-                userIds[pointer] = id;
                 userById[id] = pointer;
                 return updated("user.add", requestId);
             }
@@ -279,7 +372,6 @@ namespace networking {
                 }
                 if (index == people.size()) return error(requestId, "User is not in the crowd");
                 ai::CrowdManager::getInstance().transferPerson(index);
-                userIds.erase(person);
                 userById.erase(it);
                 return updated("user.remove", requestId);
             }

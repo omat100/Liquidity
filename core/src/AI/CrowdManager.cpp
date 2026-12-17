@@ -82,7 +82,10 @@ namespace ai{
                     continue;
                 }
                 building->add(std::move(people[i]));
-                people.erase(people.begin() + i);
+                if (i + 1 < people.size()) {
+                    people[i] = std::move(people.back());
+                }
+                people.pop_back();
             } else {
                 ++i;
             }

@@ -2,6 +2,7 @@
 
 #include "Object.hpp"
 #include <cstddef>
+#include <string>
 #include <vector>
 
 namespace object {
@@ -13,6 +14,7 @@ namespace object {
 
         private:
             math::Transform transform;
+            std::string id;
             Building* target = nullptr;
             State state = State::Idle;
             std::vector<math::Vector2> waypoints;
@@ -29,5 +31,7 @@ namespace object {
             bool hasArrived() const { return state == State::Arrived; }
             Building* getTarget() const { return target; }
             void setSpeed(float newSpeed) { speed = newSpeed; }
+            void setId(const std::string& newId) { id = newId; }
+            const std::string& getId() const { return id; }
     };
 }

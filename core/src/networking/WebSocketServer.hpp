@@ -20,7 +20,7 @@ namespace networking {
 
     class WebSocketServer {
     public:
-        explicit WebSocketServer(std::uint16_t port);
+        explicit WebSocketServer(std::uint16_t port, unsigned tickMs = 33);
         void run();
 
     private:
@@ -31,6 +31,7 @@ namespace networking {
         tcp::acceptor acceptor;
         asio::steady_timer tickTimer;
         std::chrono::steady_clock::time_point lastTick;
+        unsigned tickMs;
         SimulationController controller;
         std::mutex sessionsMutex;
         std::set<std::shared_ptr<Session>> sessions;
