@@ -3,9 +3,9 @@
 	import type { EditTool } from '#lib/types/fair.js';
 
 	const TOOLS: ReadonlyArray<{ id: EditTool; label: string; desc: string }> = [
-		{ id: 'select', label: 'Select / Move', desc: 'Move buildings or select zones' },
-		{ id: 'draw_path', label: 'Draw Path', desc: 'Hold & drag 1D forward/backward strip' },
-		{ id: 'draw_open_area', label: 'Draw Open Area', desc: 'Hold & drag 2D all-direction zone' }
+		{ id: 'draw_path', label: 'Draw Path (1D ↔)', desc: 'Hold & drag strip (cannot overlap assets)' },
+		{ id: 'draw_open_area', label: 'Draw Open Area (2D ✛)', desc: 'Hold & drag all-direction zone' },
+		{ id: 'select', label: 'Select Zone', desc: 'Click an existing zone on floor to delete' }
 	];
 </script>
 
