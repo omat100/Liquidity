@@ -243,6 +243,7 @@ async function loadLayout(payload: SimulationPayload) {
 				label: building.isSittingArea ? 'Sitting Area' : building.id,
 				x: building.positionM.x,
 				y: building.positionM.z,
+				widthM: building.footprintM.widthM,
 				depthM: building.footprintM.depthM
 			}
 		] as [string, Record<string, unknown>]),

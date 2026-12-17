@@ -115,6 +115,7 @@ namespace networking {
 
     SimulationController::Response SimulationController::updated(const std::string& event, const std::string& requestId) {
         ++seq;
+        if (event.rfind("building.", 0) == 0 || event.rfind("road.", 0) == 0) rebuildWalkways();
         boost::json::object message;
         message["type"] = "state.updated";
         message["seq"] = seq;
@@ -122,6 +123,23 @@ namespace networking {
         message["state"] = snapshot();
         if (!requestId.empty()) message["requestId"] = requestId;
         return {"", boost::json::serialize(message)};
+    }
+
+    void SimulationController::rebuildWalkways() {
+        const float margin = 0.35f;
+        walkways = road;
+        for (const auto& pair : buildings) {
+            const object::Building* building = pair.first;
+            const math::Vector2 position = building->getPosition();
+            const math::Vector2 half{building->getWidth() / 2.0f + margin, building->getDepth() / 2.0f + margin};
+            walkways.addBlock(position - half, position + half);
+            if (building->getSize() == object::Size::ultraLarge) continue;
+
+            const float gap = object::Building::lineGap;
+            walkways.addBlock(building->getExit() + math::Vector2{gap - margin, -0.6f},
+                              building->getEntrance() + math::Vector2{margin - gap, 0.6f});
+        }
+        walkways.connectBlocks();
     }
 
     std::vector<const object::People*> SimulationController::visiblePeople() const {
@@ -240,8 +258,8 @@ namespace networking {
     std::string SimulationController::tick(float dt) {
         if (simulationStatus != "running") return "";
         ai::ShopManager::getInstance().update(dt);
-        ai::CrowdManager::getInstance().update(dt);
-        ai::CrowdManager::getInstance().assignRandomShops(road);
+        ai::CrowdManager::getInstance().update(dt, walkways, visiblePeople());
+        ai::CrowdManager::getInstance().assignRandomShops(walkways);
         const auto people = visiblePeople();
         ++tickCount;
         ++seq;
@@ -355,7 +373,7 @@ namespace networking {
                 const double x = numberOr(*payload, "x", 0.0);
                 const double y = numberOr(*payload, "y", 0.0);
                 auto person = std::make_unique<object::People>(
-                    math::Transform{{static_cast<float>(x), static_cast<float>(y)}, {0.0f, 0.0f}});
+                    math::Transform{walkways.getNearestFree({static_cast<float>(x), static_cast<float>(y)}), {0.0f, 0.0f}});
                 object::People* pointer = person.get();
                 pointer->setId(id);
                 pointer->setSpeed(randomSpeed());
@@ -414,12 +432,12 @@ namespace networking {
                 if (!buildingId.empty()) {
                     auto buildingIt = buildingById.find(buildingId);
                     if (buildingIt == buildingById.end()) return error(requestId, "Building not found");
-                    ai::CrowdManager::getInstance().assignShop(index, buildingIt->second, road);
+                    ai::CrowdManager::getInstance().assignShop(index, buildingIt->second, walkways);
                 } else {
                     if (ai::ShopManager::getInstance().getTotalShops() == 0) {
                         return error(requestId, "No buildings available");
                     }
-                    ai::CrowdManager::getInstance().assignRandomShop(index, road);
+                    ai::CrowdManager::getInstance().assignRandomShop(index, walkways);
                 }
                 return updated("user.assignShop", requestId);
             }
@@ -483,7 +501,8 @@ namespace networking {
                 info.label = stringOr(*payload, "label", stringOr(*payload, "name", "Building"));
                 info.building = pointer;
                 pointer->setSize(parseSize(info.size));
-                pointer->setDepth(static_cast<float>(numberOr(*payload, "depthM", 4.0)));
+                pointer->setFootprint(static_cast<float>(numberOr(*payload, "widthM", 5.0)),
+                                      static_cast<float>(numberOr(*payload, "depthM", 4.0)));
                 buildings[pointer] = info;
                 buildingById[id] = pointer;
                 return updated("building.add", requestId);

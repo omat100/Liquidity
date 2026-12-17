@@ -45,6 +45,7 @@ namespace networking {
         };
 
         navigation::Road road;
+        navigation::Road walkways; // road plus the way around every building
         std::unordered_map<object::Building*, BuildingInfo> buildings;
         std::unordered_map<std::string, object::Building*> buildingById;
         std::unordered_map<std::string, object::People*> userById;
@@ -59,6 +60,7 @@ namespace networking {
         std::uint64_t nextPathId = 1;
         std::uint64_t nextOpenAreaId = 1;
 
+        void rebuildWalkways();
         boost::json::object snapshot() const;
         boost::json::array usersJson() const;
         std::vector<const object::People*> visiblePeople() const;

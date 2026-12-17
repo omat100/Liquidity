@@ -3,7 +3,64 @@
 #include "../navigation/Navigation.hpp"
 #include "../navigation/Road.hpp"
 
+#include <algorithm>
+#include <cmath>
+
 namespace ai{
+    namespace {
+        const float bodyWidth = 0.6f;
+        const float lookAhead = 1.4f;
+
+        // bends the step a person just took around others, without entering a block
+        void avoidOthers(object::People* person, const math::Vector2& before, const navigation::Road& road,
+                         const std::vector<const object::People*>& others) {
+            const math::Vector2 step = person->getPosition() - before;
+            const float length = math::magnitude(step);
+            if (length < 1e-5f) return;
+
+            const math::Vector2 forward = math::unitVector(step);
+            const math::Vector2 right{-forward.y, forward.x};
+            float turn = 0.0f;
+            for (const object::People* other : others) {
+                if (other == person) continue;
+                const math::Vector2 offset = other->getPosition() - before;
+                const float ahead = offset.x * forward.x + offset.y * forward.y;
+                const float beside = offset.x * right.x + offset.y * right.y;
+                if (ahead <= 0.0f || ahead > lookAhead || std::fabs(beside) > bodyWidth) continue;
+                const float direction = std::fabs(beside) < 0.1f ? person->getSide() : (beside > 0.0f ? -1.0f : 1.0f);
+                turn += direction * 2.0f * (1.0f - ahead / lookAhead);
+            }
+            turn = std::clamp(turn, -2.0f, 2.0f);
+            math::Vector2 after = before + math::scalar(math::unitVector(forward + math::scalar(right, turn)), length);
+
+            const float space = person->isSqueezing() ? bodyWidth / 2.0f : bodyWidth;
+            math::Vector2 push{0.0f, 0.0f};
+            for (const object::People* other : others) {
+                if (other == person) continue;
+                const math::Vector2 away = after - other->getPosition();
+                const float distance = math::magnitude(away);
+                if (distance >= space) continue;
+                const math::Vector2 direction = distance < 1e-3f ? right : math::unitVector(away);
+                push = push + math::scalar(direction, space - distance);
+            }
+            const float pushLength = math::magnitude(push);
+            if (pushLength > 1e-5f) {
+                after = after + math::scalar(math::unitVector(push), std::min(pushLength, length * 1.5f));
+            }
+
+            const math::Vector2 goal = person->getGoal();
+            if (!road.isBlocked(before) && road.isBlocked(after, goal)) {
+                // slide along the side of the block
+                const math::Vector2 alongX{before.x + std::copysign(length, after.x - before.x), before.y};
+                const math::Vector2 alongY{before.x, before.y + std::copysign(length, after.y - before.y)};
+                if (!road.isBlocked(alongY, goal)) after = alongY;
+                else if (!road.isBlocked(alongX, goal)) after = alongX;
+                else after = before;
+            }
+            person->setPosition(after);
+        }
+    }
+
     void CrowdManager::addPerson(std::unique_ptr<object::People> person) {
         if (person && person->getTarget() != nullptr) {
             person->clearTarget();
@@ -26,23 +83,21 @@ namespace ai{
         if (index >= people.size() || !people[index] || !building) return;
 
         object::People* person = people[index].get();
-        navigation::Navigation navigation(road);
-        const auto& nodes = road.getNodes();
+        const math::Vector2 start = person->getPosition();
+        const math::Vector2 destination = building->getEntrance();
         std::vector<math::Vector2> route;
 
-        if (!nodes.empty()) {
-            const size_t startNode = navigation.getNearestNode(person->getPosition());
-            const size_t destinationNode = navigation.getNearestNode(building->getPosition());
-            std::vector<size_t> nodePath = navigation.findPath(startNode, destinationNode);
-
-            if (nodePath.empty()) nodePath.push_back(startNode);
-
-            for (size_t nodeId : nodePath) {
-                if (nodeId < nodes.size()) route.push_back(nodes[nodeId].position);
+        if (!road.isClear(start, destination)) {
+            navigation::Road map = road;
+            const size_t startNode = map.connectPoint(start);
+            const size_t destinationNode = map.connectPoint(destination);
+            navigation::Navigation navigation(map);
+            for (size_t nodeId : navigation.findPath(startNode, destinationNode)) {
+                route.push_back(map.getNodes()[nodeId].position);
             }
         }
 
-        route.push_back(building->getEntrance());
+        if (route.empty()) route.push_back(destination);
         person->assignBuilding(building, std::move(route));
     }
     void CrowdManager::assignRandomShop(size_t index, const navigation::Road& road) {
@@ -64,7 +119,7 @@ namespace ai{
             }
         }
     }
-    void CrowdManager::update(float dt) {
+    void CrowdManager::update(float dt, const navigation::Road& road, const std::vector<const object::People*>& others) {
         for (size_t i = 0; i < people.size();) {
             object::People* person = people[i].get();
             if (!person) {
@@ -72,12 +127,20 @@ namespace ai{
                 continue;
             }
 
+            const math::Vector2 before = person->getPosition();
             person->update(dt);
+            avoidOthers(person, before, road, others);
 
-            if (person->hasArrived() && person->getTarget() != nullptr) {
+            // near is enough, others may be standing on the exact entrance
+            if ((person->hasArrived() || person->isNearGoal()) && person->getTarget() != nullptr) {
                 object::Building* building = person->getTarget();
                 if (!ShopManager::getInstance().contains(building)) {
                     person->clearTarget();
+                    ++i;
+                    continue;
+                }
+                if (!building->canJoin(*person)) {
+                    if (!building->hasSpace()) assignRandomShop(i, road);
                     ++i;
                     continue;
                 }
@@ -87,6 +150,9 @@ namespace ai{
                 }
                 people.pop_back();
             } else {
+                if (person->isStuck(dt) && ShopManager::getInstance().contains(person->getTarget())) {
+                    assignShop(i, person->getTarget(), road);
+                }
                 ++i;
             }
         }

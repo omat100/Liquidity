@@ -13,8 +13,15 @@ namespace ai {
         if (shops.empty()) return nullptr;
 
         static std::mt19937 rng(std::random_device{}());
-        std::uniform_int_distribution<size_t> dist(0, shops.size() - 1);
-        return shops[dist(rng)].get();
+        std::vector<object::Building*> open;
+        for (const auto& shop : shops) {
+            if (shop->hasSpace()) open.push_back(shop.get());
+        }
+        if (open.empty()) {
+            for (const auto& shop : shops) open.push_back(shop.get());
+        }
+        std::uniform_int_distribution<size_t> dist(0, open.size() - 1);
+        return open[dist(rng)];
     }
     bool ShopManager::contains(const object::Building* building) const {
         if (!building) return false;

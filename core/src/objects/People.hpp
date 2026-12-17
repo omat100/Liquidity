@@ -20,6 +20,10 @@ namespace object {
             std::vector<math::Vector2> waypoints;
             size_t waypointIndex = 0;
             float speed = 1.5f;
+            float side = 1.0f;
+            bool squeezing = false;
+            float stuckTimer = 0.0f;
+            math::Vector2 stuckPosition{0.f, 0.f};
 
         public:
             People(math::Transform transform)
@@ -28,6 +32,12 @@ namespace object {
             void assignBuilding(Building* building, std::vector<math::Vector2> route);
             void clearTarget();
             void update(float dt);
+            void walkTo(const math::Vector2& spot, float dt);
+            bool isStuck(float dt);
+            float getSide() const { return side; }
+            bool isSqueezing() const { return squeezing; }
+            math::Vector2 getGoal() const { return waypoints.empty() ? getPosition() : waypoints.back(); }
+            bool isNearGoal() const { return state == State::Moving && math::distance(getPosition(), getGoal()) < 1.0f; }
             bool hasArrived() const { return state == State::Arrived; }
             Building* getTarget() const { return target; }
             void setSpeed(float newSpeed) { speed = newSpeed; }

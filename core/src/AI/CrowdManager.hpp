@@ -32,6 +32,6 @@ namespace ai {
             void assignShop(size_t index, object::Building* building, const navigation::Road& road);
             void assignRandomShop(size_t index, const navigation::Road& road);
             void assignRandomShops(const navigation::Road& road);
-            void update(float dt);
+            void update(float dt, const navigation::Road& road, const std::vector<const object::People*>& others);
     };
 }
