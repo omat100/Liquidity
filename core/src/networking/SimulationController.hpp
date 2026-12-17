@@ -61,6 +61,7 @@ namespace networking {
 
         boost::json::object snapshot() const;
         boost::json::array usersJson() const;
+        std::vector<const object::People*> visiblePeople() const;
         Response error(const std::string& requestId, const std::string& message) const;
         Response updated(const std::string& event, const std::string& requestId);
     };

@@ -42,7 +42,7 @@ namespace ai{
             }
         }
 
-        route.push_back(building->getPosition());
+        route.push_back(building->getEntrance());
         person->assignBuilding(building, std::move(route));
     }
     void CrowdManager::assignRandomShop(size_t index, const navigation::Road& road) {

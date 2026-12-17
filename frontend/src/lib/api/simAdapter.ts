@@ -242,7 +242,8 @@ async function loadLayout(payload: SimulationPayload) {
 				size: building.size,
 				label: building.isSittingArea ? 'Sitting Area' : building.id,
 				x: building.positionM.x,
-				y: building.positionM.z
+				y: building.positionM.z,
+				depthM: building.footprintM.depthM
 			}
 		] as [string, Record<string, unknown>]),
 		...payload.zones.paths.map((path) => [
@@ -268,7 +269,7 @@ async function loadLayout(payload: SimulationPayload) {
 		] as [string, Record<string, unknown>])
 	]);
 
-	const peopleCount = Math.max(60, Math.min(350, Math.floor(payload.dimensionsM.width * payload.dimensionsM.length * 0.14)));
+	const peopleCount = Math.max(30, Math.min(120, Math.floor(payload.dimensionsM.width * payload.dimensionsM.length * 0.05)));
 	const seededUsers = Array.from({ length: peopleCount }, (_, index) => {
 		const xRatio = ((index * 0.61803398875) % 1);
 		const yRatio = ((index * 0.75487766625) % 1);

@@ -124,14 +124,22 @@ namespace networking {
         return {"", boost::json::serialize(message)};
     }
 
+    std::vector<const object::People*> SimulationController::visiblePeople() const {
+        std::vector<const object::People*> visible;
+        for (const auto& person : ai::CrowdManager::getInstance().getPeople()) {
+            if (person) visible.push_back(person.get());
+        }
+        for (const auto& pair : buildings) {
+            if (pair.first->getSize() == object::Size::ultraLarge) continue;
+            for (const auto& person : pair.first->getQueue()) visible.push_back(person.get());
+        }
+        return visible;
+    }
+
     boost::json::array SimulationController::usersJson() const {
         boost::json::array users;
-        const auto& people = ai::CrowdManager::getInstance().getPeople();
 
-        for (const auto& personPtr : people) {
-            if (!personPtr) continue;
-            const object::People* person = personPtr.get();
-
+        for (const object::People* person : visiblePeople()) {
             boost::json::object entry;
             entry["id"] = person->getId();
             entry["x"] = person->getPosition().x;
@@ -231,11 +239,10 @@ namespace networking {
 
     std::string SimulationController::tick(float dt) {
         if (simulationStatus != "running") return "";
-        const auto& people = ai::CrowdManager::getInstance().getPeople();
-
         ai::ShopManager::getInstance().update(dt);
         ai::CrowdManager::getInstance().update(dt);
         ai::CrowdManager::getInstance().assignRandomShops(road);
+        const auto people = visiblePeople();
         ++tickCount;
         ++seq;
 
@@ -248,9 +255,7 @@ namespace networking {
         message += ",\"users\":[";
 
         bool first = true;
-        for (const auto& personPtr : people) {
-            if (!personPtr) continue;
-            const object::People* person = personPtr.get();
+        for (const object::People* person : people) {
             if (!first) message.push_back(',');
             first = false;
 
@@ -478,6 +483,7 @@ namespace networking {
                 info.label = stringOr(*payload, "label", stringOr(*payload, "name", "Building"));
                 info.building = pointer;
                 pointer->setSize(parseSize(info.size));
+                pointer->setDepth(static_cast<float>(numberOr(*payload, "depthM", 4.0)));
                 buildings[pointer] = info;
                 buildingById[id] = pointer;
                 return updated("building.add", requestId);
