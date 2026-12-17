@@ -1,0 +1,287 @@
+ASSET MAPPING SPECIFICATION
+
+Purpose
+
+Map the available GLB assets to simulation components in the Indian Mela
+winter theme park. Use the exact model paths below. Paths are relative
+to the project’s static directory, so the runtime URL should normally be
+/models//.
+
+IMPORTANT IMPLEMENTATION RULES
+
+1.  Do not invent models that are not present in this asset inventory.
+
+2.  Do not display path meshes as buildings. Paths are ground-navigation
+    geometry.
+
+3.  Use snow_ground.glb as the base surface for open/unoccupied park
+    areas. Place path meshes over/within that surface according to the
+    scene’s ground-height convention.
+
+4.  Trees and lamps are scene decorations, not buildings.
+
+5.  Model dimensions and pivot/origin conventions have not been
+    supplied. Determine each model’s bounds from the GLB before
+    assigning final world scale or placement.
+
+6.  The C++ object enums supplied by the project are:
+
+    namespace object { enum class Size { small, medium, large,
+    ultraLarge }; } namespace object { enum class BuildingType { Stall,
+    HeaterTent, Stage, Barricade, SittingArea }; }
+
+7.  The supplied enums do not include ride, path, human, or decoration
+    types. Keep those in their own simulation categories; do not force
+    them into BuildingType.
+
+8.  Size values below are suggested placement/catalogue sizes, not
+    measured dimensions. Confirm using model bounds and visual
+    inspection before finalizing.
+
+ASSET INVENTORY AND MAPPING
+
+A. GROUND / OPEN AREA
+
+Model: models/paths/snow_ground.glb
+
+Purpose: Base snow surface for open areas of the park, plazas, gaps
+between attractions, and the surrounding winter landscape.
+
+Mapping: component_category = Ground component_role = OpenAreaSurface
+building_type = NotApplicable suggested_size = large or ultraLarge
+(depending on the area covered)
+
+Placement rules: - Use as the underlying ground surface for open,
+unoccupied areas. - Do not use it as a pedestrian path when a dedicated
+path model is available. - Avoid overlapping duplicate ground surfaces
+at different heights. - Tile or scale only after checking the model’s
+bounds, edges, UVs, and texture quality.
+
+B. PATHS
+
+These models are for pedestrian circulation. They are not displayed as
+buildings and must not be assigned a BuildingType.
+
+1.  models/paths/path_straight.glb Purpose: Straight pedestrian path
+    segment. component_category = Path component_role = Straight
+    building_type = NotApplicable
+
+2.  models/paths/path_corner.glb Purpose: 90-degree or corner path
+    connection. Verify the actual turn angle from the model before
+    placing. component_category = Path component_role = Corner
+    building_type = NotApplicable
+
+3.  models/paths/path_t_junction.glb Purpose: T-shaped pedestrian path
+    junction. component_category = Path component_role = TJunction
+    building_type = NotApplicable
+
+4.  models/paths/path_crossroads.glb Purpose: Four-way pedestrian path
+    intersection. component_category = Path component_role = Crossroads
+    building_type = NotApplicable
+
+5.  models/paths/path_plaza.glb Purpose: Wider open pedestrian gathering
+    / circulation area, suitable for a central meeting space or a
+    widened area between attractions. component_category = Path
+    component_role = Plaza building_type = NotApplicable
+
+Path placement rules: - Connect compatible path endpoints without
+gaps. - Rotate corner and junction pieces to match the path network. -
+Check each model’s local forward direction and pivot before calculating
+rotations. - Do not assign a Size or BuildingType unless the
+simulation’s path system separately requires one.
+
+C. HUMAN MODELS AND ANIMATION
+
+1.  models/animations/mannequin.glb Purpose: General/base human
+    character model. Treat this as the reference character whose
+    skeleton/rig is associated with the animation asset.
+    component_category = Human component_role = BaseCharacter
+    animation_source = models/animations/a1-locomotion.glb
+
+2.  models/animations/a1-locomotion.glb Purpose: Locomotion animation
+    source for the mannequin/base human. component_category = Animation
+    component_role = SharedLocomotionLibrary applies_to = Compatible
+    human character rigs after validation/retargeting
+
+3.  models/humans/shopkeeper.glb Purpose: Visible shopkeeper/NPC
+    character for stalls and shops. component_category = Human
+    component_role = Shopkeeper suggested_behavior = Idle near or behind
+    a stall; locomotion when moving around the park animation_source =
+    models/animations/a1-locomotion.glb, subject to rig compatibility
+
+CRITICAL ANIMATION REUSE REQUIREMENT: - Do not treat a1-locomotion.glb
+as a separate visible human or spawn it as a character. - Load its
+animation clips as a reusable animation library. - The mannequin is the
+reference/source character for understanding the animation rig. - Other
+human models (including shopkeeper and future human models) should reuse
+these locomotion clips where possible. - First inspect whether the
+target human has the same skeleton hierarchy, bone names, bind pose, and
+scale as the mannequin. - If rigs are identical/compatible, bind the
+clips to the target model’s skeleton. - If rigs differ, retarget the
+animation from the mannequin skeleton to the target skeleton. Do not
+simply attach the source animation to an incompatible skeleton. - For
+skinned GLB models in Three.js, use a skeleton-aware cloning method such
+as SkeletonUtils.clone when creating multiple animated character
+instances. - Keep animation actions/mixers per character instance; share
+the loaded animation clips. - Provide a safe fallback: if retargeting
+fails, show the character in an idle/static pose rather than breaking
+the scene.
+
+D. DECORATIONS: LIGHTS
+
+1.  models/lights/park-globe-lamp.glb Purpose: Decorative park lamp,
+    suitable for plazas, path edges, entrances, and gathering areas.
+    component_category = Decoration component_role = GlobeLamp
+    suggested_size = small
+
+2.  models/lights/victorian-gas-lamp.glb Purpose: Decorative
+    vintage-style lamp, suitable for themed pedestrian paths, stall
+    rows, and park entrances. component_category = Decoration
+    component_role = VictorianLamp suggested_size = small
+
+Lighting rules: - The lamp GLB may be primarily a visual model. Add a
+Three.js PointLight/SpotLight separately if actual illumination is
+required. - Avoid adding a high-intensity light for every lamp; use a
+controlled lighting budget. - Place lamps along paths and near stalls
+without blocking pedestrian routes.
+
+E. DECORATIONS: TREES
+
+1.  models/trees/small-winter-fir.glb Purpose: Small snow/winter fir
+    tree. component_category = Decoration component_role = WinterFir
+    suggested_size = small
+
+2.  models/trees/winter-oak.glb Purpose: Winter oak tree.
+    component_category = Decoration component_role = WinterOak
+    suggested_size = medium (verify bounds)
+
+3.  models/trees/winter-pine.glb Purpose: Winter pine tree.
+    component_category = Decoration component_role = WinterPine
+    suggested_size = medium or large (verify bounds)
+
+Tree placement rules: - Use trees to frame the park perimeter, decorate
+open spaces, and create depth. - Keep tree trunks/canopies clear of
+paths, entrances, rides, and stall interaction areas. - Vary rotation
+and scale modestly only if the model remains visually plausible. - These
+are winter trees; do not assume they are fully snow-covered unless the
+GLB appearance confirms it.
+
+F. RIDES / ATTRACTIONS
+
+These are ride entities, not BuildingType values.
+
+1.  models/rides/ferris-wheel.glb Purpose: Ferris wheel attraction and
+    major visual landmark. component_category = Ride component_role =
+    FerrisWheel suggested_size = ultraLarge
+
+2.  models/rides/spinning-cup-ride.glb Purpose: Spinning teacup/cup
+    ride. component_category = Ride component_role = SpinningCupRide
+    suggested_size = large
+
+3.  models/rides/swinging-ship-ride.glb Purpose: Pendulum/swinging ship
+    attraction. component_category = Ride component_role =
+    SwingingShipRide suggested_size = large
+
+Ride rules: - Keep a clear safety/interaction footprint around each
+ride. - Do not infer ride animation from the filename. Inspect the GLB
+for animation clips. - If no animation is included, implement ride
+motion separately in the simulation. - Use the model’s bounds to
+calculate its footprint and avoid intersections with paths, stalls,
+trees, and other rides.
+
+G. BUILDINGS / STALLS
+
+The available BuildingType enum supports Stall, HeaterTent, Stage,
+Barricade, and SittingArea. Only the two stall models below currently
+map directly to BuildingType::Stall.
+
+1.  models/stalls/carnival-game-stall.glb Purpose: Carnival game booth
+    for fair games, prize games, and small attractions.
+    component_category = Building building_type = Stall stall_role =
+    CarnivalGame suggested_size = medium (verify bounds)
+
+2.  models/stalls/empty-pop-up-stall.glb Purpose: Generic empty pop-up
+    stall. Use as a reusable base for food stalls, merchandise stalls,
+    ticket/info counters, or other vendor booths by adding signage,
+    counters, props, and materials. component_category = Building
+    building_type = Stall stall_role = GenericPopUp suggested_size =
+    small or medium (verify bounds)
+
+BuildingType coverage / missing models: - Stall: AVAILABLE
+(carnival-game-stall.glb, empty-pop-up-stall.glb) - HeaterTent: NO
+dedicated model in the current inventory. - Stage: NO dedicated model in
+the current inventory. - Barricade: NO dedicated model in the current
+inventory. - SittingArea: NO dedicated model in the current inventory.
+
+Do not map a missing BuildingType to an unrelated model just to fill the
+enum. Keep the component unassigned / unavailable until a suitable model
+is added. If the simulation supports procedural primitives, a temporary
+placeholder may be created and clearly marked as a placeholder, not as a
+downloaded asset.
+
+SUGGESTED CATALOGUE / ENUM MAPPING
+
+Use the following conceptual mapping when converting an asset to a
+simulation object:
+
+BuildingType: Stall: - models/stalls/carnival-game-stall.glb -
+models/stalls/empty-pop-up-stall.glb
+
+HeaterTent: - no asset available
+
+Stage: - no asset available
+
+Barricade: - no asset available
+
+SittingArea: - no asset available
+
+Size suggestions: small: - small-winter-fir.glb - park-globe-lamp.glb -
+victorian-gas-lamp.glb - empty-pop-up-stall.glb (if its measured bounds
+are compact)
+
+medium: - winter-oak.glb - winter-pine.glb (verify) -
+carnival-game-stall.glb (verify) - empty-pop-up-stall.glb (if its
+measured bounds are medium)
+
+large: - spinning-cup-ride.glb - swinging-ship-ride.glb
+
+ultraLarge: - ferris-wheel.glb - snow_ground.glb when used as a
+large-area ground patch (ground is not a BuildingType)
+
+The Size enum is a catalogue/placement classification. It must not be
+used as a substitute for measuring a model’s actual dimensions. The same
+GLB may be offered in multiple size variants only if the editor
+intentionally supports scalable instances.
+
+RECOMMENDED COMPONENT RECORD FIELDS
+
+For downstream mapping, each placed object should carry fields
+equivalent to:
+
+id category // Ground, Path, Human, Animation, Decoration, Ride,
+Building modelPath // exact relative path from this document position
+rotation scale size // object::Size where applicable buildingType //
+object::BuildingType only for actual buildings role // semantic role
+from this document animationLibrary // optional; for human characters
+animationRetargetFrom // mannequin reference rig when retargeting is
+needed
+
+Do not set buildingType on paths, ground, rides, humans, lights, or
+trees.
+
+SCENE ASSEMBLY PRIORITY
+
+1.  Create the snow_ground surface for all open park areas.
+2.  Lay out the path network using straight, corner, T-junction,
+    crossroads, and plaza pieces; connect endpoints cleanly.
+3.  Place the rides with clear footprints and connect them to pedestrian
+    paths.
+4.  Place stall buildings along paths and plazas.
+5.  Add lamps along paths and near gathering points.
+6.  Add winter trees around the perimeter and in decorative clusters.
+7.  Spawn shopkeeper/human NPCs and apply shared locomotion animations
+    using compatible skeletons or retargeting.
+8.  Leave HeaterTent, Stage, Barricade, and SittingArea unassigned until
+    suitable assets are supplied.
+
+END OF MAPPING

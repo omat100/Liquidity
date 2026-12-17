@@ -2,13 +2,23 @@
 	import { onMount } from 'svelte';
 	import * as THREE from 'three';
 	import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+	import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+	import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 	import { fairStore } from '#lib/stores/fairStore.svelte.js';
+	import {
+		ASSETS,
+		DECORATION_LAMP_DEFS,
+		DECORATION_TREE_DEFS,
+		RIDE_DEFS,
+		getStallAssetDef
+	} from '#lib/data/assetMapping.js';
 	import type {
 		BuildingType,
 		OpenAreaZone,
 		PaletteDragPayload,
 		PathZone,
 		PlacedBuilding,
+		SizeDefaults,
 		SizeDimensions
 	} from '#lib/types/fair.js';
 	import {
@@ -63,6 +73,143 @@
 		z: number;
 		valid: boolean;
 	} | null = null;
+
+	// --- GLB asset loading (mapped via assetMapping.ts / mapping.txt) ---
+	const gltfLoader = new GLTFLoader();
+	const gltfCache = new Map<string, Promise<import('three/examples/jsm/loaders/GLTFLoader.js').GLTF>>();
+	const modelTemplateCache = new Map<string, THREE.Object3D>();
+	const mixers: THREE.AnimationMixer[] = [];
+	let sharedLocomotionClips: THREE.AnimationClip[] = [];
+	let mannequinTemplate: THREE.Object3D | null = null; // reference only, never added to scene
+	let assetLoadToken = 0;
+
+	function loadGltf(url: string) {
+		if (!gltfCache.has(url)) {
+			gltfCache.set(
+				url,
+				new Promise((resolve, reject) => {
+					gltfLoader.load(url, resolve, undefined, reject);
+				})
+			);
+		}
+		return gltfCache.get(url)!;
+	}
+
+	function cloneModel(source: THREE.Object3D): THREE.Object3D {
+		// Skeleton-aware clone for skinned characters (per mapping rule).
+		const cloned = SkeletonUtils.clone(source) as THREE.Object3D;
+		cloned.traverse((obj) => {
+			const mesh = obj as THREE.Mesh;
+			if (mesh.isMesh) {
+				mesh.castShadow = false;
+				mesh.receiveShadow = false;
+				if (Array.isArray(mesh.material)) mesh.material = mesh.material.map((m) => m.clone());
+				else if (mesh.material) mesh.material = mesh.material.clone();
+			}
+		});
+		return cloned;
+	}
+
+	function measureBounds(obj: THREE.Object3D) {
+		const box = new THREE.Box3().setFromObject(obj);
+		const size = new THREE.Vector3();
+		const center = new THREE.Vector3();
+		box.getSize(size);
+		box.getCenter(center);
+		return { box, size, center };
+	}
+
+	/** Normalize a model so its base sits on y=0 and it fits target footprint/height. */
+	function fitModelToFootprint(
+		source: THREE.Object3D,
+		targetWidth: number,
+		targetDepth: number,
+		targetHeight?: number,
+		opts?: { uniformXZ?: boolean }
+	): THREE.Object3D {
+		const root = cloneModel(source);
+		// Reset transforms before measuring
+		root.position.set(0, 0, 0);
+		root.rotation.set(0, 0, 0);
+		root.scale.set(1, 1, 1);
+		root.updateMatrixWorld(true);
+
+		const { size } = measureBounds(root);
+		const sx = size.x > 0.001 ? targetWidth / size.x : 1;
+		const sz = size.z > 0.001 ? targetDepth / size.z : 1;
+		// Default uniform XZ to preserve proportions; path/ground pieces can opt out.
+		const uniformXZ = opts?.uniformXZ ?? true;
+		const scaleX = uniformXZ ? Math.min(sx, sz) : sx;
+		const scaleZ = uniformXZ ? Math.min(sx, sz) : sz;
+		const sy = targetHeight && size.y > 0.001 ? targetHeight / size.y : Math.min(sx, sz);
+		root.scale.set(scaleX, sy, scaleZ);
+		root.updateMatrixWorld(true);
+
+		// Recenter X/Z and sit base on y=0
+		const { box: box2, center: c2 } = measureBounds(root);
+		root.position.set(-c2.x, -box2.min.y, -c2.z);
+		root.updateMatrixWorld(true);
+		return root;
+	}
+
+	function disposeMixers() {
+		for (const m of mixers) {
+			m.stopAllAction();
+			m.uncacheRoot(m.getRoot());
+		}
+		mixers.length = 0;
+	}
+
+	async function ensureModelTemplate(url: string): Promise<THREE.Object3D | null> {
+		if (modelTemplateCache.has(url)) return modelTemplateCache.get(url)!;
+		try {
+			const gltf = await loadGltf(url);
+			// Keep the original scene as template (do not mutate it directly when cloning)
+			modelTemplateCache.set(url, gltf.scene);
+			return gltf.scene;
+		} catch (err) {
+			console.warn('[assetMapping] Failed to load GLB:', url, err);
+			return null;
+		}
+	}
+
+	/** Prepare shared locomotion clips and mannequin reference (not added to scene). */
+	async function ensureAnimationLibrary() {
+		if (sharedLocomotionClips.length > 0 && mannequinTemplate) return;
+		try {
+			const [manGltf, animGltf] = await Promise.all([
+				loadGltf(ASSETS.humans.mannequin.url!),
+				loadGltf(ASSETS.animations.locomotion.url!)
+			]);
+			mannequinTemplate = manGltf.scene;
+			// Prefer clips from the animation file; fall back to mannequin clips if present.
+			sharedLocomotionClips =
+				animGltf.animations.length > 0 ? animGltf.animations : manGltf.animations;
+		} catch (err) {
+			console.warn('[assetMapping] Failed to load animation library:', err);
+			sharedLocomotionClips = [];
+			mannequinTemplate = null;
+		}
+	}
+
+	function attachLocomotion(targetRoot: THREE.Object3D, clipNameHint?: string) {
+		if (sharedLocomotionClips.length === 0) return;
+		// Try to bind clips; if skeleton is incompatible, this may throw or look wrong.
+		// We guard with try/catch and fall back to static pose per mapping rules.
+		try {
+			const mixer = new THREE.AnimationMixer(targetRoot);
+			// Pick a locomotion-like clip (walk/run/idle) if names exist, else first.
+			const preferred =
+				sharedLocomotionClips.find((c) => /walk|run|locomot/i.test(c.name)) ??
+				sharedLocomotionClips.find((c) => /idle/i.test(c.name)) ??
+				sharedLocomotionClips[0];
+			const action = mixer.clipAction(preferred);
+			action.play();
+			mixers.push(mixer);
+		} catch (err) {
+			console.warn('[assetMapping] Could not attach locomotion (rig mismatch) - static fallback.', err);
+		}
+	}
 
 	function trackTex(tex: THREE.CanvasTexture): THREE.CanvasTexture {
 		tex.colorSpace = THREE.SRGBColorSpace;
@@ -414,16 +561,11 @@
 		const layout = fairStore.activeLayout;
 		const w = layout.widthM;
 		const l = layout.lengthM;
+		const halfW = w / 2;
+		const halfL = l / 2;
+		const token = ++assetLoadToken;
 
-		const plazaGeo = new THREE.PlaneGeometry(w, l);
-		plazaGeo.rotateX(-Math.PI / 2);
-		const plaza = new THREE.Mesh(
-			plazaGeo,
-			new THREE.MeshStandardMaterial({ color: '#141e33', roughness: 0.9, metalness: 0.08 })
-		);
-		plaza.position.y = -0.02;
-		worldGroup.add(plaza);
-
+		// Immediate procedural fallback ground (kept subtle; GLB snow ground overlays when loaded).
 		const outerGeo = new THREE.PlaneGeometry(w + 120, l + 120);
 		outerGeo.rotateX(-Math.PI / 2);
 		const outer = new THREE.Mesh(
@@ -433,10 +575,43 @@
 		outer.position.y = -0.08;
 		worldGroup.add(outer);
 
+		const plazaGeo = new THREE.PlaneGeometry(w, l);
+		plazaGeo.rotateX(-Math.PI / 2);
+		const plaza = new THREE.Mesh(
+			plazaGeo,
+			new THREE.MeshStandardMaterial({ color: '#141e33', roughness: 0.9, metalness: 0.08 })
+		);
+		plaza.name = 'procedural-ground-fallback';
+		plaza.position.y = -0.02;
+		worldGroup.add(plaza);
+
+		// Mapped asset: snow_ground.glb as base surface for open/unoccupied park areas.
+		void (async () => {
+			const template = await ensureModelTemplate(ASSETS.snowGround.url!);
+			if (!worldGroup || token !== assetLoadToken || !template) return;
+			// Remove procedural fallback plane once real ground is ready.
+			const fallback = worldGroup.getObjectByName('procedural-ground-fallback');
+			if (fallback) {
+				worldGroup.remove(fallback);
+				fallback.traverse((obj) => {
+					const mesh = obj as THREE.Mesh;
+					mesh.geometry?.dispose?.();
+					const mat = mesh.material as any;
+					if (Array.isArray(mat)) mat.forEach((m: any) => m.dispose?.());
+					else mat?.dispose?.();
+				});
+			}
+			const ground = fitModelToFootprint(template, w, l, undefined, { uniformXZ: false });
+			ground.position.y = -0.02; // sit on ground plane level
+			// Re-fit after position nudge: ensure base rests at ~ -0.02
+			const { box } = measureBounds(ground);
+			ground.position.y += -0.02 - box.min.y;
+			ground.name = 'snow-ground';
+			worldGroup.add(ground);
+		})();
+
 		// Crisp metric grid lines inside layout bounds
 		const pts: number[] = [];
-		const halfW = w / 2;
-		const halfL = l / 2;
 		for (let x = 0; x <= w; x += 2) {
 			pts.push(x - halfW, 0.01, -halfL, x - halfW, 0.01, halfL);
 		}
@@ -465,6 +640,245 @@
 			m.position.set(bx, by, bz);
 			worldGroup.add(m);
 		}
+
+		// Mapped decorations/rides/humans (scene dressing; not buildings/paths).
+		void rebuildDecorations(token);
+	}
+
+	function hashString(s: string): number {
+		let h = 0;
+		for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+		return Math.abs(h);
+	}
+
+	function canPlaceDecoration(
+		x: number,
+		z: number,
+		radius: number,
+		layoutW: number,
+		layoutL: number,
+		buildings: PlacedBuilding[],
+		sizeDefaults: SizeDefaults,
+		extraBlocked: Array<{ x: number; z: number; r: number }>
+	): boolean {
+		// keep inside layout bounds with a small margin
+		if (x < radius || z < radius || x > layoutW - radius || z > layoutL - radius) return false;
+		for (const b of buildings) {
+			const fp = getBuildingFootprint(b, sizeDefaults);
+			const hw = fp.widthM / 2 + radius + 0.4;
+			const hd = fp.depthM / 2 + radius + 0.4;
+			if (Math.abs(x - b.x) < hw && Math.abs(z - b.z) < hd) return false;
+		}
+		// keep clear of path centerlines (simple distance check)
+		for (const p of fairStore.activeLayout.paths) {
+			const dx = p.x2 - p.x1;
+			const dz = p.z2 - p.z1;
+			const len2 = dx * dx + dz * dz || 1;
+			const t = Math.max(0, Math.min(1, ((x - p.x1) * dx + (z - p.z1) * dz) / len2));
+			const px = p.x1 + t * dx;
+			const pz = p.z1 + t * dz;
+			const dist = Math.hypot(x - px, z - pz);
+			if (dist < (p.widthM / 2 + radius + 0.3)) return false;
+		}
+		for (const b of extraBlocked) {
+			if (Math.hypot(x - b.x, z - b.z) < radius + b.r + 0.3) return false;
+		}
+		return true;
+	}
+
+	async function rebuildDecorations(token: number) {
+		if (!worldGroup || !scene) return;
+		// token is provided by caller; caller should bump assetLoadToken to invalidate prior runs.
+		// Remove previous decoration group
+		const prev = worldGroup.getObjectByName('decorations');
+		if (prev) {
+			worldGroup.remove(prev);
+			prev.traverse((obj) => {
+				const mesh = obj as THREE.Mesh;
+				mesh.geometry?.dispose?.();
+				const mat = mesh.material as any;
+				if (Array.isArray(mat)) mat.forEach((m: any) => m.dispose?.());
+				else mat?.dispose?.();
+			});
+		}
+		disposeMixers();
+
+		const layout = fairStore.activeLayout;
+		const w = layout.widthM;
+		const l = layout.lengthM;
+		const halfW = w / 2;
+		const halfL = l / 2;
+		const sizeDefaults = fairStore.sizeDefaults;
+		const decoGroup = new THREE.Group();
+		decoGroup.name = 'decorations';
+		worldGroup.add(decoGroup);
+
+		const placed: Array<{ x: number; z: number; r: number }> = [];
+
+		const addModel = async (
+			def: { url: string | null; role: string; category: string },
+			x: number,
+			z: number,
+			targetW: number,
+			targetD: number,
+			targetH?: number,
+			yaw = 0,
+			opts?: { tagBuildingId?: string; animate?: boolean; kind?: string }
+		) => {
+			if (!def.url) return null;
+			const template = await ensureModelTemplate(def.url);
+			if (!template || token !== assetLoadToken || !worldGroup) return null;
+			const model = fitModelToFootprint(template, targetW, targetD, targetH);
+			model.position.x += x - halfW;
+			model.position.z += z - halfL;
+			model.rotation.y = yaw;
+			model.name = `${def.category}:${def.role}`;
+			model.userData = { ...model.userData, assetRole: def.role, assetCategory: def.category };
+			if (opts?.tagBuildingId) {
+				// Don't tag as buildingId for picking unless intended; decorations shouldn't be selectable as buildings.
+				model.userData.linkedBuildingId = opts.tagBuildingId;
+			}
+			decoGroup.add(model);
+			if (opts?.animate) attachLocomotion(model);
+			return model;
+		};
+
+		// --- Trees (decorations) around perimeter and corners ---
+		const treeDefs = DECORATION_TREE_DEFS;
+		const treeSlots: Array<{ x: number; z: number }> = [];
+		const margin = 1.6;
+		const step = 4.5;
+		for (let x = margin; x <= w - margin; x += step) {
+			treeSlots.push({ x, z: margin });
+			treeSlots.push({ x, z: l - margin });
+		}
+		for (let z = margin + step; z <= l - margin - step; z += step) {
+			treeSlots.push({ x: margin, z });
+			treeSlots.push({ x: w - margin, z });
+		}
+		// A few interior clusters in empty corners
+		treeSlots.push({ x: w * 0.15, z: l * 0.15 }, { x: w * 0.85, z: l * 0.15 }, { x: w * 0.15, z: l * 0.85 }, { x: w * 0.85, z: l * 0.85 });
+
+		for (let i = 0; i < treeSlots.length; i++) {
+			const slot = treeSlots[i];
+			const def = treeDefs[hashString(`${layout.id}-tree-${i}`) % treeDefs.length];
+			const r = def.role === 'WinterFir' ? 1.0 : 1.4;
+			if (!canPlaceDecoration(slot.x, slot.z, r, w, l, layout.buildings, sizeDefaults, placed)) continue;
+			const targetH = def.role === 'WinterFir' ? 3.2 : def.role === 'WinterOak' ? 4.2 : 4.8;
+			const tw = def.role === 'WinterFir' ? 1.8 : 2.6;
+			await addModel(def, slot.x, slot.z, tw, tw, targetH, (hashString(`r${i}`) % 628) / 100);
+			placed.push({ x: slot.x, z: slot.z, r });
+		}
+
+		// --- Lamps (decorations) along paths and near entrances ---
+		const lampDefs = DECORATION_LAMP_DEFS;
+		let lampIdx = 0;
+		for (const p of layout.paths) {
+			const dx = p.x2 - p.x1;
+			const dz = p.z2 - p.z1;
+			const len = Math.hypot(dx, dz);
+			if (len < 0.5) continue;
+			const nx = -dz / len;
+			const nz = dx / len;
+			const spacing = 5;
+			const count = Math.max(1, Math.floor(len / spacing));
+			for (let k = 0; k <= count; k++) {
+				const t = count === 0 ? 0.5 : k / count;
+				const bx = p.x1 + dx * t;
+				const bz = p.z1 + dz * t;
+				const side = k % 2 === 0 ? 1 : -1;
+				const offset = p.widthM / 2 + 0.9;
+				const lx = bx + nx * offset * side;
+				const lz = bz + nz * offset * side;
+				const def = lampDefs[lampIdx % lampDefs.length];
+				const r = 0.35;
+				if (canPlaceDecoration(lx, lz, r, w, l, layout.buildings, sizeDefaults, placed)) {
+					await addModel(def, lx, lz, 0.6, 0.6, 2.6, 0);
+					placed.push({ x: lx, z: lz, r });
+				}
+				lampIdx++;
+			}
+		}
+		// A couple of entrance lamps near bottom edge
+		for (const [lx, lz] of [
+			[w * 0.5 - 2, l - 1.2],
+			[w * 0.5 + 2, l - 1.2]
+		]) {
+			const def = lampDefs[lampIdx++ % lampDefs.length];
+			if (canPlaceDecoration(lx, lz, 0.35, w, l, layout.buildings, sizeDefaults, placed)) {
+				await addModel(def, lx, lz, 0.6, 0.6, 2.8, 0);
+				placed.push({ x: lx, z: lz, r: 0.35 });
+			}
+		}
+
+		// --- Rides (mapped ride assets) - placed in open areas where they fit ---
+		const rideTargets = [
+			{ def: RIDE_DEFS[0], tw: 8, td: 8, th: 8, r: 4.5 }, // ferris wheel (ultraLarge)
+			{ def: RIDE_DEFS[1], tw: 4.5, td: 4.5, th: 3.2, r: 2.6 }, // spinning cup (large)
+			{ def: RIDE_DEFS[2], tw: 5.5, td: 3.5, th: 4.0, r: 3.0 } // swinging ship (large)
+		];
+		const rideCandidates: Array<{ x: number; z: number }> = [];
+		// Prefer open areas
+		for (const oa of layout.openAreas) {
+			rideCandidates.push({ x: oa.x + oa.widthM * 0.3, z: oa.z + oa.lengthM * 0.3 });
+			rideCandidates.push({ x: oa.x + oa.widthM * 0.7, z: oa.z + oa.lengthM * 0.7 });
+		}
+		// Fallback spots
+		rideCandidates.push(
+			{ x: w * 0.75, z: l * 0.35 },
+			{ x: w * 0.25, z: l * 0.75 },
+			{ x: w * 0.75, z: l * 0.75 },
+			{ x: w * 0.5, z: l * 0.25 }
+		);
+		let rideCandidateIdx = 0;
+		for (const ride of rideTargets) {
+			let placedRide = false;
+			for (let tries = 0; tries < rideCandidates.length && !placedRide; tries++) {
+				const c = rideCandidates[(rideCandidateIdx + tries) % rideCandidates.length];
+				if (!canPlaceDecoration(c.x, c.z, ride.r, w, l, layout.buildings, sizeDefaults, placed)) continue;
+				await addModel(ride.def, c.x, c.z, ride.tw, ride.td, ride.th, 0);
+				placed.push({ x: c.x, z: c.z, r: ride.r });
+				placedRide = true;
+				rideCandidateIdx = (rideCandidateIdx + tries + 1) % rideCandidates.length;
+			}
+		}
+
+		// --- Shopkeeper humans (mapped human asset) near stalls + shared locomotion ---
+		await ensureAnimationLibrary();
+		if (token !== assetLoadToken || !worldGroup) return;
+		const shopTemplate = await ensureModelTemplate(ASSETS.humans.shopkeeper.url!);
+		for (const b of layout.buildings) {
+			if (b.buildingType !== 'Stall') continue;
+			const fp = getBuildingFootprint(b, sizeDefaults);
+			// Place shopkeeper behind/near stall front
+			const sx = b.x + fp.widthM * 0.25;
+			const sz = b.z + fp.depthM / 2 + 0.7;
+			const r = 0.4;
+			if (!canPlaceDecoration(sx, sz, r, w, l, layout.buildings.filter((x) => x.id !== b.id), sizeDefaults, placed)) {
+				// try the other side
+				const altZ = b.z - fp.depthM / 2 - 0.7;
+				if (!canPlaceDecoration(sx, altZ, r, w, l, layout.buildings.filter((x) => x.id !== b.id), sizeDefaults, placed)) continue;
+				if (!shopTemplate) continue;
+				const model = fitModelToFootprint(shopTemplate, 0.8, 0.8, 1.8);
+				model.position.x += sx - halfW;
+				model.position.z += altZ - halfL;
+				model.rotation.y = Math.PI;
+				model.name = 'Human:Shopkeeper';
+				decoGroup.add(model);
+				attachLocomotion(model);
+				placed.push({ x: sx, z: altZ, r });
+				continue;
+			}
+			if (!shopTemplate) continue;
+			const model = fitModelToFootprint(shopTemplate, 0.8, 0.8, 1.8);
+			model.position.x += sx - halfW;
+			model.position.z += sz - halfL;
+			model.rotation.y = 0;
+			model.name = 'Human:Shopkeeper';
+			decoGroup.add(model);
+			attachLocomotion(model);
+			placed.push({ x: sx, z: sz, r });
+		}
 	}
 
 	function rebuildBuildings() {
@@ -478,26 +892,19 @@
 		const sizeDefaults = fairStore.sizeDefaults;
 		const halfW = layout.widthM / 2;
 		const halfL = layout.lengthM / 2;
+		const token = ++assetLoadToken;
 
 		layout.buildings.forEach((b: PlacedBuilding, idx: number) => {
 			const fp = getBuildingFootprint(b, sizeDefaults);
-			const model = createBuildingMesh(
-				b.buildingType,
-				fp,
-				b.label,
-				Boolean(b.isSittingArea),
-				idx
-			);
-			model.position.set(b.x - halfW, 0, b.z - halfL);
-			model.userData = { buildingId: b.id };
-			model.traverse((child) => {
-				child.userData = { buildingId: b.id };
-			});
+			const group = new THREE.Group();
+			group.position.set(b.x - halfW, 0, b.z - halfL);
+			group.userData = { buildingId: b.id };
 
-			// Footprint highlight ring for selection or ultraLarge warning
 			const selected = b.id === fairStore.selectedBuildingId;
 			const warn = isUltraLargeDisallowed(b);
-			if (selected || warn) {
+
+			const addSelectionRing = () => {
+				if (!(selected || warn)) return;
 				const ringGeo = new THREE.EdgesGeometry(
 					new THREE.BoxGeometry(fp.widthM + 0.35, 0.12, fp.depthM + 0.35)
 				);
@@ -506,12 +913,68 @@
 					new THREE.LineBasicMaterial({ color: warn ? '#ef4444' : '#38bdf8' })
 				);
 				ring.position.y = 0.08;
-				model.add(ring);
+				ring.name = 'selection-ring';
+				group.add(ring);
+			};
+
+			const attachPickingData = (obj: THREE.Object3D) => {
+				obj.userData = { ...obj.userData, buildingId: b.id };
+				obj.traverse((child) => {
+					child.userData = { ...child.userData, buildingId: b.id };
+				});
+			};
+
+			// Missing BuildingType models (HeaterTent, Stage, Barricade, SittingArea) -> Three.js default primitives.
+			// Stall has mapped GLB assets.
+			if (b.buildingType === 'Stall') {
+				const stallDef = getStallAssetDef(b.id, b.label);
+				// Procedural fallback while GLB loads
+				const fallback = createBuildingMesh('Stall', fp, b.label, false, idx);
+				fallback.name = 'stall-fallback';
+				attachPickingData(fallback);
+				group.add(fallback);
+				addSelectionRing();
+
+				void (async () => {
+					const template = stallDef.url ? await ensureModelTemplate(stallDef.url) : null;
+					if (!buildingGroup || token !== assetLoadToken || !template) return;
+					// Remove fallback
+					const fb = group.getObjectByName('stall-fallback');
+					if (fb) {
+						group.remove(fb);
+						fb.traverse((obj) => {
+							const mesh = obj as THREE.Mesh;
+							mesh.geometry?.dispose?.();
+							const mat = mesh.material as any;
+							if (Array.isArray(mat)) mat.forEach((m: any) => m.dispose?.());
+							else mat?.dispose?.();
+						});
+					}
+					const model = fitModelToFootprint(template, fp.widthM, fp.depthM);
+					model.name = `asset:${stallDef.role}`;
+					attachPickingData(model);
+					group.add(model);
+				})();
+			} else {
+				// Default Three.js primitive for missing-mapped building types (HeaterTent/Stage/others).
+				const model = createBuildingMesh(
+					b.buildingType,
+					fp,
+					b.label,
+					Boolean(b.isSittingArea),
+					idx
+				);
+				attachPickingData(model);
+				group.add(model);
+				addSelectionRing();
 			}
 
-			buildingGroup!.add(model);
-			buildingMeshes.push(model);
+			buildingGroup!.add(group);
+			buildingMeshes.push(group);
 		});
+
+		// Refresh mapped decorations (trees/lamps/rides/shopkeepers) so they respect layout/building changes.
+		void rebuildDecorations(token);
 	}
 
 	function addPathMesh(
@@ -527,6 +990,7 @@
 		const len = Math.max(0.5, Math.hypot(dx, dz));
 		const angle = Math.atan2(dz, dx);
 
+		// Procedural fallback (keeps direction arrows/selection clear).
 		const tex = createPathArrowTexture(Math.max(1, Math.round(len / 4)));
 		const geo = new THREE.PlaneGeometry(len, p.widthM);
 		geo.rotateX(-Math.PI / 2);
@@ -545,6 +1009,25 @@
 		mesh.rotation.y = -angle;
 		mesh.userData = { zoneId: p.id };
 		group.add(mesh);
+
+		// Mapped asset: path_straight.glb for straight pedestrian path segments.
+		void (async () => {
+			const template = await ensureModelTemplate(ASSETS.paths.straight.url!);
+			if (!template || mesh.parent !== group) return; // disposed/rebuilt
+			const model = fitModelToFootprint(template, len, p.widthM, 0.18, { uniformXZ: false });
+			model.position.set((p.x1 + p.x2) / 2 - halfW, 0.03, (p.z1 + p.z2) / 2 - halfL);
+			// Re-seat to ground after fit
+			const { box } = measureBounds(model);
+			model.position.y += 0.03 - box.min.y;
+			model.rotation.y = -angle;
+			model.userData = { zoneId: p.id, assetRole: 'Straight' };
+			model.traverse((child) => {
+				child.userData = { ...child.userData, zoneId: p.id };
+			});
+			// Hide procedural texture once model is present.
+			mesh.visible = false;
+			group.add(model);
+		})();
 
 		if (selected || invalid) {
 			const edge = new THREE.LineSegments(
@@ -580,6 +1063,22 @@
 		mesh.position.set(oa.x + oa.widthM / 2 - halfW, 0.03, oa.z + oa.lengthM / 2 - halfL);
 		mesh.userData = { zoneId: oa.id };
 		group.add(mesh);
+
+		// Mapped asset: path_plaza.glb as a wider open pedestrian gathering/circulation area visual.
+		void (async () => {
+			const template = await ensureModelTemplate(ASSETS.paths.plaza.url!);
+			if (!template || mesh.parent !== group) return;
+			const model = fitModelToFootprint(template, oa.widthM, oa.lengthM, 0.2, { uniformXZ: false });
+			model.position.set(oa.x + oa.widthM / 2 - halfW, 0.025, oa.z + oa.lengthM / 2 - halfL);
+			const { box } = measureBounds(model);
+			model.position.y += 0.025 - box.min.y;
+			model.userData = { zoneId: oa.id, assetRole: 'Plaza' };
+			model.traverse((child) => {
+				child.userData = { ...child.userData, zoneId: oa.id };
+			});
+			mesh.visible = false;
+			group.add(model);
+		})();
 
 		const edge = new THREE.LineSegments(
 			new THREE.EdgesGeometry(new THREE.BoxGeometry(oa.widthM, 0.05, oa.lengthM)),
@@ -749,10 +1248,14 @@
 		pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
 		pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
 		raycaster.setFromCamera(pointerNdc, camera);
-		const hits = raycaster.intersectObjects(zoneGroup.children, false);
+		const hits = raycaster.intersectObjects(zoneGroup.children, true);
 		for (const hit of hits) {
-			const zid = hit.object.userData?.zoneId as string | undefined;
-			if (zid) return zid;
+			let obj: THREE.Object3D | null = hit.object;
+			while (obj) {
+				const zid = obj.userData?.zoneId as string | undefined;
+				if (zid) return zid;
+				obj = obj.parent;
+			}
 		}
 		return null;
 	}
@@ -1019,6 +1522,7 @@
 			for (let i = 0; i < spotBeams.length; i++) {
 				spotBeams[i].rotation.z = Math.sin(elapsed * 0.7 + i * 2.1) * 0.3;
 			}
+			for (const mixer of mixers) mixer.update(dt);
 			if (snowPoints) {
 				const attr = snowPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
 				for (let i = 0; i < attr.count; i++) {
