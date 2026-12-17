@@ -1,7 +1,8 @@
-import { applyPatchOps, getSafeFixLayout } from '#lib/data/presets.js';
+import { applyPatchOps, cloneLayout, getSafeFixLayout } from '#lib/data/presets.js';
 import { validateLayoutLocal } from '#lib/sim/cedarLocal.js';
 import { runLocalSimulation } from '#lib/sim/localSim.js';
 import { parseHeatmapBuffer, parseMtwinBuffer } from '#lib/sim/mtwinParser.js';
+
 import type {
 	CopilotResponse,
 	PatchOp,
@@ -96,7 +97,7 @@ export async function runStressTestApi(
 			onProgress?.(100, 'Complete');
 			return {
 				runId,
-				layoutSnapshot: structuredClone(layout),
+				layoutSnapshot: cloneLayout(layout),
 				kpis,
 				replay: parseMtwinBuffer(mtwinBuf),
 				heatmap: parseHeatmapBuffer(heatBuf),
