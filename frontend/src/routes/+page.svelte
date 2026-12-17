@@ -6,7 +6,7 @@
 	import RightRail from '#lib/components/RightRail.svelte';
 	import TopBar from '#lib/components/TopBar.svelte';
 	import Viewer3D from '#lib/components/Viewer3D.svelte';
-	import { PRESETS, getPresetById, getSafeFixLayout } from '#lib/data/presets.js';
+	import { PRESETS, cloneLayout, getPresetById, getSafeFixLayout } from '#lib/data/presets.js';
 	import { validateLayoutLocal } from '#lib/sim/cedarLocal.js';
 	import { computeFastHeatmap, runLocalSimulation } from '#lib/sim/localSim.js';
 	import type {
@@ -106,14 +106,14 @@
 	}
 
 	function handleScenarioChange(patch: { crowdCount?: number; weather?: WeatherType }) {
-		const next = structuredClone(layout);
+		const next = cloneLayout(layout);
 		if (patch.crowdCount !== undefined) next.scenario.crowdCount = patch.crowdCount;
 		if (patch.weather !== undefined) next.scenario.weather = patch.weather;
 		handleLayoutChange(next);
 	}
 
 	function handleToggleExit(exitId: string) {
-		const next = structuredClone(layout);
+		const next = cloneLayout(layout);
 		const set = new Set(next.scenario.closedExitIds);
 		if (set.has(exitId)) set.delete(exitId);
 		else set.add(exitId);
@@ -122,7 +122,7 @@
 	}
 
 	function handleAddObstacle(type: Obstacle['type']) {
-		const next = structuredClone(layout);
+		const next = cloneLayout(layout);
 		const defaults = {
 			stall: { w: 8, h: 4, label: 'New Stall' },
 			heater_tent: { w: 5, h: 5, label: 'Heater Tent' },
@@ -142,7 +142,7 @@
 	}
 
 	function handleDeleteObstacle(id: string) {
-		const next = structuredClone(layout);
+		const next = cloneLayout(layout);
 		next.obstacles = next.obstacles.filter((o) => o.id !== id);
 		if (selectedId === id) selectedId = null;
 		handleLayoutChange(next);
@@ -216,7 +216,7 @@
 
 	function handleApplyCandidate(msgId: string, resp: CopilotResponse) {
 		beforeRun = runLocalSimulation(layout, { fast: false });
-		const next = structuredClone(resp.candidateLayout);
+		const next = cloneLayout(resp.candidateLayout);
 		afterRun = runLocalSimulation(next, { fast: false });
 		layout = next;
 		currentRun = afterRun;
