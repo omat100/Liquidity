@@ -1,8 +1,8 @@
 import os
 
 from dotenv import load_dotenv
-from pymongo import MongoClient
 from mongoengine import connect
+from pymongo import MongoClient
 
 load_dotenv()
 

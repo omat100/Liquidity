@@ -1,0 +1,11 @@
+{
+  "lsp": {
+    "pyright": {
+      "settings": {
+        "python": {
+          "pythonPath": "/home/om/Projects/Liquidity/venv/bin/python"
+        }
+      }
+    }
+  }
+}
