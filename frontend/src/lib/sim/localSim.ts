@@ -1,5 +1,9 @@
 import type { ReplayData, RunKpis, SimRunResult, VenueLayout } from '#lib/types/markettwin.js';
 import { validateLayoutLocal } from './cedarLocal';
+import { cloneLayout } from '#lib/data/presets.js';
+
+
+
 
 const WEATHER_FACTOR = {
 	dry_cold: 1.0,
@@ -420,7 +424,7 @@ export function runLocalSimulation(
 
 	return {
 		runId: `local-${Date.now()}`,
-		layoutSnapshot: structuredClone(layout),
+		layoutSnapshot: cloneLayout(layout),
 		kpis,
 		replay,
 		heatmap: boxBlur3x3(peakGrid, gridW, gridH),
