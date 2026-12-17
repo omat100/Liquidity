@@ -11,5 +11,6 @@ namespace navigation {
     public:
         Navigation(const Road& road) : road(road) {}
         std::vector<size_t> findPath(size_t start, size_t destination) const;
+        size_t getNearestNode(const math::Vector2& position) const;
     };
 }

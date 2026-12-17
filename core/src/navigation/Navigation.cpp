@@ -6,9 +6,27 @@
 #include <algorithm>
 
 // Ive used A* here
-// Need some algo for getting to the nearest node as well
+// getting the nearest node is added need to avoid snapping
 
 namespace navigation {
+    size_t Navigation::getNearestNode(const math::Vector2& position) const {
+        const auto& nodes = road.getNodes();
+
+        if (nodes.empty()) return nodes.size();
+
+        size_t nearest = 0;
+        float minDistance = math::distance(position, nodes[0].position);
+
+        for (size_t i = 1; i < nodes.size(); i++) {
+            float currentDistance = math::distance(position, nodes[i].position);
+
+            if (currentDistance < minDistance) {
+                minDistance = currentDistance;
+                nearest = i;
+            }
+        }
+        return nearest;
+    }
     std::vector<size_t> Navigation::findPath(size_t start, size_t destination) const {
         const auto& nodes = road.getNodes();
         const auto& edges = road.getEdges();
