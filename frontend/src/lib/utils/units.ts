@@ -1,4 +1,11 @@
-import type { DistanceUnit, FairLayout, PlacedBuilding, Size, SizeDefaults } from '#lib/types/fair.js';
+import type {
+	DistanceUnit,
+	FairLayout,
+	PathZone,
+	PlacedBuilding,
+	Size,
+	SizeDefaults
+} from '#lib/types/fair.js';
 
 export const FEET_PER_METER = 3.28084;
 export const GRID_SNAP_M = 0.5;
@@ -107,9 +114,80 @@ export function footprintsOverlap(
 	);
 }
 
+/**
+ * Exact 2D Separating Axis Theorem (SAT) intersection check between an oriented Path strip
+ * and an axis-aligned building footprint.
+ */
+export function doesPathOverlapBuilding(
+	path: Pick<PathZone, 'x1' | 'z1' | 'x2' | 'z2' | 'widthM'>,
+	building: { x: number; z: number; widthM: number; depthM: number }
+): boolean {
+	const eps = 1e-4;
+	const dx = path.x2 - path.x1;
+	const dz = path.z2 - path.z1;
+	const len = Math.hypot(dx, dz);
+	const bw = building.widthM / 2;
+	const bd = building.depthM / 2;
+	const hv = path.widthM / 2;
+
+	if (len < 1e-6) {
+		return (
+			Math.abs(path.x1 - building.x) < bw + hv - eps &&
+			Math.abs(path.z1 - building.z) < bd + hv - eps
+		);
+	}
+
+	const pcx = (path.x1 + path.x2) / 2;
+	const pcz = (path.z1 + path.z2) / 2;
+	const hu = len / 2;
+	const ux = dx / len;
+	const uz = dz / len;
+	const vx = -uz;
+	const vz = ux;
+
+	const tx = pcx - building.x;
+	const tz = pcz - building.z;
+
+	// Axis (1, 0)
+	if (Math.abs(tx) >= bw + hu * Math.abs(ux) + hv * Math.abs(vx) - eps) return false;
+	// Axis (0, 1)
+	if (Math.abs(tz) >= bd + hu * Math.abs(uz) + hv * Math.abs(vz) - eps) return false;
+	// Axis u (along path)
+	if (Math.abs(tx * ux + tz * uz) >= hu + bw * Math.abs(ux) + bd * Math.abs(uz) - eps) {
+		return false;
+	}
+	// Axis v (perpendicular to path)
+	if (Math.abs(tx * vx + tz * vz) >= hv + bw * Math.abs(vx) + bd * Math.abs(vz) - eps) {
+		return false;
+	}
+
+	return true;
+}
+
+export function canPlacePathZone(
+	candidatePath: Pick<PathZone, 'x1' | 'z1' | 'x2' | 'z2' | 'widthM'>,
+	layout: Pick<FairLayout, 'buildings'>,
+	sizeDefaults: SizeDefaults
+): boolean {
+	for (const existing of layout.buildings) {
+		const fp = getBuildingFootprint(existing, sizeDefaults);
+		if (
+			doesPathOverlapBuilding(candidatePath, {
+				x: existing.x,
+				z: existing.z,
+				widthM: fp.widthM,
+				depthM: fp.depthM
+			})
+		) {
+			return false;
+		}
+	}
+	return true;
+}
+
 export function canPlaceBuilding(
 	candidate: { id?: string; x: number; z: number; widthM: number; depthM: number },
-	layout: Pick<FairLayout, 'widthM' | 'lengthM' | 'buildings'>,
+	layout: Pick<FairLayout, 'widthM' | 'lengthM' | 'buildings' | 'paths'>,
 	sizeDefaults: SizeDefaults
 ): boolean {
 	if (
@@ -140,6 +218,12 @@ export function canPlaceBuilding(
 				fp.depthM
 			)
 		) {
+			return false;
+		}
+	}
+
+	for (const path of layout.paths) {
+		if (doesPathOverlapBuilding(path, candidate)) {
 			return false;
 		}
 	}
