@@ -133,13 +133,13 @@ namespace networking {
         }
     };
 
-    WebSocketServer::WebSocketServer(std::uint16_t port, unsigned tickMs)
+    WebSocketServer::WebSocketServer(std::uint16_t port, unsigned tickMs, const std::string& host)
         : stateStrand(asio::make_strand(ioContext)),
           acceptor(ioContext),
           tickTimer(ioContext),
           lastTick(std::chrono::steady_clock::now()),
           tickMs(tickMs == 0 ? 33 : tickMs) {
-        const tcp::endpoint endpoint(tcp::v4(), port);
+        const tcp::endpoint endpoint(asio::ip::make_address(host), port);
         acceptor.open(endpoint.protocol());
         acceptor.set_option(asio::socket_base::reuse_address(true));
         acceptor.bind(endpoint);

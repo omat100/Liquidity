@@ -20,7 +20,7 @@ namespace networking {
 
     class WebSocketServer {
     public:
-        explicit WebSocketServer(std::uint16_t port, unsigned tickMs = 33);
+        explicit WebSocketServer(std::uint16_t port, unsigned tickMs = 33, const std::string& host = "0.0.0.0");
         void run();
 
     private:
