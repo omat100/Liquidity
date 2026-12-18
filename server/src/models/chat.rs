@@ -10,6 +10,6 @@ pub struct ChatMessage {
 }
 
 pub struct Conversation {
-    pub id: Uuid,
-    pub participants: Vec<SessionMember>,
+    pub session_id: Uuid,
+    pub participants: Vec<Uuid>,
 }
