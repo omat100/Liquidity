@@ -1,4 +1,4 @@
-use axum::{Json, extract::State};
+use axum::{Extension, Json, extract::State};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -11,18 +11,19 @@ pub struct CreateSessionRequest {
 
 pub async fn create_session(
     State(state): State<SharedState>,
+    Extension(user_id): Extension<String>,
     Json(payload): Json<CreateSessionRequest>,
 ) -> Json<serde_json::Value> {
-    let user_id = "temporary-user-id".to_string();
-
     let mut state = state.write().await;
 
     match state.create_session(user_id, payload.name) {
         Ok(session_id) => Json(json!({
+            "status": true,
             "session_id": session_id,
             "message": "Session created successfully"
         })),
         Err(error) => Json(json!({
+            "status": false,
             "error": error
         })),
     }
