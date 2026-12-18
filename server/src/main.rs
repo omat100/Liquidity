@@ -18,6 +18,19 @@ async fn main() {
     tracing_subscriber::fmt::init();
     let state: SharedState = Arc::new(RwLock::new(AppState::new()));
 
+    // stopping the server stops the session engines too
+    let shutdown = state.clone();
+    tokio::spawn(async move {
+        let mut terminate =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).unwrap();
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = terminate.recv() => {}
+        }
+        shutdown.write().await.engines.clear();
+        std::process::exit(0);
+    });
+
     let port = std::env::var("PORT").unwrap_or("7070".to_string());
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}"))
         .await
