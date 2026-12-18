@@ -8,7 +8,12 @@ import type {
 } from '#lib/types/fair.js';
 import { getBuildingFootprint } from '#lib/utils/units.js';
 
-const WS_URL = (import.meta.env.VITE_WS_URL ?? 'ws://localhost:6050').replace(/\/+$/, '');
+const ENGINE_URL = (import.meta.env.VITE_WS_URL ?? 'ws://localhost:6050').replace(/\/+$/, '');
+/** The engine, or a shared park's room on the Rust server. */
+let WS_URL = ENGINE_URL;
+/** Players in a room get each other's replies too, so request ids must not clash. */
+const REQUEST_PREFIX = `web-${Math.random().toString(36).slice(2, 8)}`;
+const isRoomMessage = (type?: string) => /^(room|member|session|game)\./.test(type ?? '');
 const REQUEST_TIMEOUT_MS = 10_000;
 
 type BackendUser = { id: string; x: number; y: number; state?: string; targetBuildingId?: string | null };
@@ -86,7 +91,23 @@ class SimulationSocket {
 	private readonly stateWaiters = new Set<(state: BackendState) => void>();
 	readonly tickListeners = new Set<(message: IncomingMessage) => void>();
 	readonly disconnectListeners = new Set<() => void>();
+	readonly roomListeners = new Set<(message: Record<string, unknown>) => void>();
 	private requestNumber = 0;
+
+	/** Switches to another server; the next connect() goes there. */
+	useServer(url: string) {
+		if (url === WS_URL) return;
+		WS_URL = url;
+		const old = this.socket;
+		this.socket = null;
+		this.snapshot = null;
+		old?.close();
+	}
+
+	async send(message: Record<string, unknown>) {
+		await this.connect();
+		this.socket!.send(JSON.stringify(message));
+	}
 
 	async connect(): Promise<void> {
 		if (this.socket?.readyState === WebSocket.OPEN) return;
@@ -111,8 +132,10 @@ class SimulationSocket {
 					request.reject(new Error('WebSocket connection closed'));
 					this.pending.delete(id);
 				}
-				this.socket = null;
-				this.snapshot = null;
+				if (this.socket === socket) {
+					this.socket = null;
+					this.snapshot = null;
+				}
 				if (opened) for (const listener of this.disconnectListeners) listener();
 			};
 		}).finally(() => {
@@ -130,6 +153,10 @@ class SimulationSocket {
 			return;
 		}
 
+		if (isRoomMessage(message.type) || (message.type === 'error' && !message.requestId)) {
+			for (const listener of this.roomListeners) listener(message as unknown as Record<string, unknown>);
+			return;
+		}
 		if (message.state) {
 			this.snapshot = message.state;
 			for (const waiter of this.snapshotWaiters) waiter(message.state);
@@ -181,7 +208,7 @@ class SimulationSocket {
 
 	async request(type: string, payload?: Record<string, unknown>): Promise<IncomingMessage> {
 		await this.connect();
-		const requestId = `web-${++this.requestNumber}`;
+		const requestId = `${REQUEST_PREFIX}-${++this.requestNumber}`;
 		const response = new Promise<IncomingMessage>((resolve, reject) => {
 			const timer = setTimeout(() => {
 				this.pending.delete(requestId);
@@ -325,6 +352,11 @@ export interface SimulationBackendAdapter {
 	command(type: string, payload?: Record<string, unknown>): Promise<void>;
 	/** Replaces everything on the server with a game park, without any people. */
 	loadPark(items: ServerItem[]): Promise<void>;
+	/** Plays through a shared park's room, or the engine again with null. */
+	useServer(url: string | null): void;
+	open(): Promise<void>;
+	send(message: Record<string, unknown>): Promise<void>;
+	onRoom(listener: (message: Record<string, unknown>) => void): void;
 }
 
 export const simulationAdapter: SimulationBackendAdapter = {
@@ -436,5 +468,21 @@ export const simulationAdapter: SimulationBackendAdapter = {
 		if ((before.version ?? 1) < 2) throw new Error('old-server');
 		await requestAll(items.map((item) => [`${item.type}.add`, item.payload]));
 		await backend.request('simulation.start');
+	},
+
+	useServer(url) {
+		backend.useServer(url ?? ENGINE_URL);
+	},
+
+	open() {
+		return backend.connect();
+	},
+
+	send(message) {
+		return backend.send(message);
+	},
+
+	onRoom(listener) {
+		backend.roomListeners.add(listener);
 	}
 };

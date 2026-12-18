@@ -47,6 +47,13 @@ interface SavedPark {
 	mechanics?: number;
 }
 
+/** What the owner's browser sends to the others in a shared park. */
+export interface SharedPark extends SavedPark {
+	paused: boolean;
+	incomePerMinute: number;
+	repairs: Record<string, number>;
+}
+
 interface Rect {
 	x1: number;
 	z1: number;
@@ -149,6 +156,11 @@ class GameStore {
 	visitors = $state(0);
 	lines = $state.raw<Record<string, number>>({});
 	incomePerMinute = $state(0);
+	/** In someone else's shared park: their browser runs the game, this one shows it. */
+	guest = $state(false);
+	/** Set while playing together: guests send their actions, the owner sends the park. */
+	onAction: ((name: string, args: unknown[]) => void) | null = null;
+	onPark: ((park: SharedPark) => void) | null = null;
 	/** Pictures of the real models, filled in by the canvas. */
 	pictures = $state.raw<Record<string, string>>({});
 
@@ -195,6 +207,7 @@ class GameStore {
 				this.updateMechanics();
 			}, 350),
 			setInterval(() => {
+				if (this.guest) return;
 				const now = performance.now();
 				this.earnings = this.earnings.filter((entry) => now - entry.at < 60_000);
 				this.incomePerMinute = this.earnings.reduce((sum, entry) => sum + entry.coins, 0);
@@ -213,7 +226,7 @@ class GameStore {
 		this.paused = false;
 		const wasLive = this.live;
 		this.handleDisconnect();
-		if (wasLive) simulationAdapter.command('simulation.reset').catch(() => {});
+		if (wasLive && !this.guest) simulationAdapter.command('simulation.reset').catch(() => {});
 	}
 
 	/** Loads the whole park into the server and lets visitors in. */
@@ -223,6 +236,13 @@ class GameStore {
 		this.queue = this.queue.then(async () => {
 			try {
 				if (!this.open) return;
+				if (this.guest) {
+					// the owner has already loaded the shared park
+					await simulationAdapter.open();
+					this.serverProblem = null;
+					this.live = true;
+					return;
+				}
 				const sent = this.items;
 				const closed = this.brokenIds();
 				await simulationAdapter.loadPark(
@@ -283,6 +303,7 @@ class GameStore {
 			}
 		}
 		if (JSON.stringify(lines) !== JSON.stringify(this.lines)) this.lines = lines;
+		if (this.guest) return;
 
 		for (const item of this.items) {
 			const served = frame.served?.[item.id];
@@ -345,6 +366,7 @@ class GameStore {
 	}
 
 	fix(item: ParkItem) {
+		if (this.guest) return this.onAction?.('fix', [item.id]);
 		const price = this.fixPrice(item);
 		if (price && this.pay(price)) this.setFixed(item.id);
 	}
@@ -358,12 +380,14 @@ class GameStore {
 	}
 
 	hire() {
+		if (this.guest) return this.onAction?.('hire', []);
 		if (this.mechanics >= MECHANICS.max || !this.pay(MECHANICS.hirePrice)) return;
 		this.mechanics++;
 		this.changed = true;
 	}
 
 	letGo() {
+		if (this.guest) return this.onAction?.('letGo', []);
 		if (!this.mechanics) return;
 		this.mechanics--;
 		this.changed = true;
@@ -374,7 +398,7 @@ class GameStore {
 		const now = performance.now();
 		const seconds = Math.min(1.5, (now - this.lastStaffCheck) / 1000);
 		this.lastStaffCheck = now;
-		if (!this.live || this.paused) return;
+		if (!this.live || this.paused || this.guest) return;
 
 		this.unpaidSeconds = this.mechanics ? this.unpaidSeconds + seconds : 0;
 		if (this.unpaidSeconds >= WAGE_SECONDS) {
@@ -427,7 +451,7 @@ class GameStore {
 
 	/** Visitors trickle in through the gate until the park is as busy as it deserves. */
 	private updateVisitors() {
-		if (!this.live || this.paused) return;
+		if (!this.live || this.paused || this.guest) return;
 		const visitors = this.agents.filter((agent) => !isMechanic(agent));
 		if (visitors.length < this.wantedVisitors) {
 			this.send('user.add', {
@@ -444,6 +468,17 @@ class GameStore {
 
 	private save() {
 		this.changed = false;
+		if (this.guest) return;
+		this.onPark?.({
+			items: this.items,
+			tiles: this.tiles,
+			stats: this.stats,
+			coins: this.coins,
+			mechanics: this.mechanics,
+			paused: this.paused,
+			incomePerMinute: this.incomePerMinute,
+			repairs: this.repairs
+		});
 		try {
 			const park: SavedPark = {
 				items: this.items,
@@ -544,6 +579,11 @@ class GameStore {
 			this.say('It doesn’t fit here.');
 			return false;
 		}
+		if (this.guest) {
+			this.onAction?.('place', [at.x, at.z, placing]);
+			if (placing.moveId || def.buildingType) this.placing = null;
+			return true;
+		}
 
 		if (placing.moveId) {
 			const moved = this.items.find((item) => item.id === placing.moveId);
@@ -580,6 +620,7 @@ class GameStore {
 	upgrade(item: ParkItem) {
 		const upgrade = getUpgrade(getGameItem(item.key)!, item.size);
 		if (!upgrade) return;
+		if (this.guest) return this.onAction?.('upgrade', [item.id]);
 		if (!this.canPlace(item.key, upgrade.size, item.x, item.z, item.id)) {
 			this.say('There is no room to grow here. Try moving it first.');
 			return;
@@ -600,6 +641,10 @@ class GameStore {
 	}
 
 	sell(item: ParkItem) {
+		if (this.guest) {
+			this.selectedId = null;
+			return this.onAction?.('sell', [item.id]);
+		}
 		this.items = this.items.filter((other) => other.id !== item.id);
 		const { [item.id]: _removed, ...stats } = this.stats;
 		this.stats = stats;
@@ -620,6 +665,7 @@ class GameStore {
 	paint(tile: string, kind: TileKind | 'erase') {
 		const current = this.tiles[tile];
 		if (tile === GATE_TILE || current === kind) return;
+		if (this.guest) return this.onAction?.('paint', [tile, kind]);
 		const refund = current ? Math.floor(getGameItem(current)!.price / 2) : 0;
 		if (kind === 'erase') {
 			if (!current) return;
@@ -634,11 +680,74 @@ class GameStore {
 	}
 
 	togglePause() {
+		if (this.guest) return this.onAction?.('togglePause', []);
+		this.changed = true;
 		this.paused = !this.paused;
 		this.send(this.paused ? 'simulation.pause' : 'simulation.start', {});
 	}
 
+	/** The owner's browser runs an action another player asked for. */
+	applyAction(name: string, args: unknown[]) {
+		const item = this.items.find((other) => other.id === args[0]);
+		const { placing, selectedId } = this;
+		if (name === 'place') {
+			this.placing = args[2] as Placing;
+			this.place(args[0] as number, args[1] as number);
+			this.placing = placing;
+			this.selectedId = selectedId;
+		} else if (name === 'upgrade' && item) this.upgrade(item);
+		else if (name === 'sell' && item) {
+			this.sell(item);
+			if (selectedId !== item.id) this.selectedId = selectedId;
+		} else if (name === 'fix' && item) this.fix(item);
+		else if (name === 'hire') this.hire();
+		else if (name === 'letGo') this.letGo();
+		else if (name === 'paint') this.paint(args[0] as string, args[1] as TileKind | 'erase');
+		else if (name === 'togglePause') this.togglePause();
+		this.save();
+	}
+
+	/** The owner's browser sends the park now, for someone who just came in. */
+	sharePark() {
+		if (this.onPark) this.save();
+	}
+
+	/** A guest shows the park the owner sent. */
+	setPark(park: SharedPark) {
+		this.items = park.items;
+		this.tiles = park.tiles;
+		this.stats = park.stats;
+		this.coins = park.coins;
+		this.mechanics = park.mechanics ?? 0;
+		this.paused = park.paused;
+		this.incomePerMinute = park.incomePerMinute;
+		this.repairs = park.repairs;
+		if (this.selectedId && !this.items.some((item) => item.id === this.selectedId)) this.selectedId = null;
+	}
+
+	/** Starts or stops playing in a shared park. Leaving brings back this browser's own park. */
+	setShared(guest: boolean) {
+		const wasGuest = this.guest;
+		this.guest = guest;
+		this.cancel();
+		if (wasGuest && !guest) {
+			const park = loadPark();
+			this.items = park.items;
+			this.tiles = park.tiles;
+			this.stats = park.stats;
+			this.coins = park.coins;
+			this.mechanics = park.mechanics ?? 0;
+			this.paused = false;
+			this.repairs = {};
+			this.incomePerMinute = 0;
+		}
+		this.earnings = [];
+		this.handleDisconnect();
+		if (this.open) this.connect();
+	}
+
 	newPark() {
+		if (this.guest) return this.say('Only the owner can start a new park.');
 		const park = emptyPark();
 		this.items = park.items;
 		this.tiles = park.tiles;
