@@ -1,3 +1,4 @@
+import { getGameItem, getItemFootprint } from '#lib/data/gameCatalog.js';
 import { serializeLayoutForBackend, simulationAdapter, type SimulationFrame } from '#lib/api/simAdapter.js';
 import { FAIR_PRESETS, cloneFairLayout } from '#lib/data/fairPresets.js';
 import type {
@@ -173,6 +174,7 @@ export class FairStore {
 		this.mode = 'edit';
 		this.editTool = 'select';
 		this.setupModalOpen = false;
+		this.beginOrganizeLayout();
 	}
 
 	createCustomLayout(name: string, widthM: number, lengthM: number) {
@@ -200,6 +202,7 @@ export class FairStore {
 		this.mode = 'edit';
 		this.editTool = 'select';
 		this.setupModalOpen = false;
+		this.beginOrganizeLayout();
 	}
 
 	toggleEditDialog(dialog: Exclude<EditDialogType, 'none'>) {
@@ -225,13 +228,14 @@ export class FairStore {
 		if (this.mode !== 'edit' || this.isOrganizingLayout) return;
 		this.organizeSnapshot = cloneFairLayout(this.activeLayout);
 		this.isOrganizingLayout = true;
-		this.activeEditDialog = 'none';
+		this.activeEditDialog = 'add_stall';
 		this.editTool = 'select';
 	}
 
 	confirmOrganizeLayout() {
 		this.organizeSnapshot = null;
 		this.isOrganizingLayout = false;
+		this.activeEditDialog = 'none';
 		this.selectedBuildingId = null;
 		this.selectedZoneId = null;
 		this.notify('Layout changes confirmed.');
@@ -246,6 +250,7 @@ export class FairStore {
 		}
 		this.organizeSnapshot = null;
 		this.isOrganizingLayout = false;
+		this.activeEditDialog = 'none';
 		this.selectedBuildingId = null;
 		this.selectedZoneId = null;
 		this.notify('Layout changes cancelled.');
@@ -283,6 +288,7 @@ export class FairStore {
 			void this.resetSimulation();
 		}
 		this.mode = nextMode;
+		if (nextMode === 'edit') this.beginOrganizeLayout();
 	}
 
 	applyAutoOpenAreaFill() {
@@ -299,7 +305,8 @@ export class FairStore {
 
 	addBuilding(payload: PaletteDragPayload, rawX: number, rawZ: number): boolean {
 		if (this.mode !== 'edit') return false;
-		const fp = this.sizeDefaults[payload.size];
+		const item = payload.catalogKey && getGameItem(payload.catalogKey);
+		const fp = item ? getItemFootprint(item, payload.size === 'ultraLarge' ? 'large' : payload.size) : this.sizeDefaults[payload.size];
 		const snapped = clampBuildingCenter(
 			snapToGrid(rawX),
 			snapToGrid(rawZ),
@@ -324,6 +331,7 @@ export class FairStore {
 		const newBuilding: PlacedBuilding = {
 			id,
 			buildingType: payload.buildingType,
+			catalogKey: payload.catalogKey,
 			size: payload.size,
 			x: snapped.x,
 			z: snapped.z,
@@ -385,7 +393,7 @@ export class FairStore {
 		if (!existing) return;
 
 		const nextSize = patch.size ?? existing.size;
-		const nextFp = this.sizeDefaults[nextSize];
+		const nextFp = getBuildingFootprint({ ...existing, size: nextSize }, this.sizeDefaults);
 		const clamped = clampBuildingCenter(
 			existing.x,
 			existing.z,

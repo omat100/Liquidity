@@ -146,6 +146,7 @@ class GameStore {
 	repairs = $state.raw<Record<string, number>>({});
 
 	category = $state<GameCategory | null>(null);
+	editingLayout = $state(false);
 	placing = $state.raw<Placing | null>(null);
 	selectedId = $state<string | null>(null);
 	paused = $state(false);
@@ -217,6 +218,7 @@ class GameStore {
 	}
 
 	leave() {
+		this.editingLayout = false;
 		this.open = false;
 		this.timers.forEach(clearInterval);
 		this.timers = [];
@@ -574,6 +576,10 @@ class GameStore {
 		const placing = this.placing;
 		if (!placing) return false;
 		const def = getGameItem(placing.key)!;
+		if (!placing.moveId && this.coins < def.price) {
+			this.say(`You need ${def.price - this.coins} more coins.`);
+			return false;
+		}
 		const at = this.snap(placing.key, placing.size, x, z);
 		if (!this.canPlace(placing.key, placing.size, at.x, at.z, placing.moveId)) {
 			this.say('It doesn’t fit here.');
