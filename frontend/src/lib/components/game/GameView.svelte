@@ -19,6 +19,9 @@
 	<GameCard />
 
 	<div class="notes" aria-live="polite">
+		{#if gameStore.editingLayout}
+			<div class="note">Choose an asset below to place it. Select an existing asset to move or sell it. Purchases use your coins.</div>
+		{/if}
 		{#if gameStore.serverProblem}
 			<div class="note problem">{gameStore.serverProblem}</div>
 		{/if}
