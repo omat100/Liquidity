@@ -6,6 +6,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "../AI/CrowdManager.hpp"
+#include "../AI/ShopManager.hpp"
 #include "../navigation/Road.hpp"
 
 namespace object {
@@ -21,11 +23,17 @@ namespace networking {
             std::string toAll;
         };
 
+        ~SimulationController();
         Response handleMessage(const std::string& text);
         std::string tick(float dt);
         std::string snapshotMessage();
 
     private:
+        // this world's crowd and shops, the shops go first when it closes
+        ai::CrowdManager crowd;
+        ai::ShopManager shops;
+        void activate();
+
         struct BuildingInfo {
             std::string id;
             std::string buildingType;

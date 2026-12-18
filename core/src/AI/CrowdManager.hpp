@@ -10,18 +10,18 @@ namespace navigation { class Road; }
 namespace object { class Building; }
 
 namespace ai {
-    // this is a singleton class
+    // the crowd of the world being worked on, every connection has a world of its own
     class CrowdManager {
         private:
             std::vector<std::unique_ptr<object::People>> people;
-            CrowdManager() = default;
         public:
+            static CrowdManager* current; // set by SimulationController before it works on its world
+            CrowdManager() = default;
             CrowdManager(const CrowdManager&) = delete;
             CrowdManager& operator=(const CrowdManager&) = delete;
 
             static CrowdManager& getInstance(){
-                static CrowdManager crowdManager;
-                return crowdManager;
+                return *current;
             }
 
             void addPerson(std::unique_ptr<object::People>);

@@ -21,6 +21,9 @@ namespace networking {
             asio::post(strand, [self]() { self->doStart(); });
         }
 
+        // this connection's own world, only used on the server's stateStrand
+        std::unique_ptr<SimulationController> controller = std::make_unique<SimulationController>();
+
         void send(SharedMessage message) {
             auto self = shared_from_this();
             asio::post(strand, [self, message = std::move(message)]() mutable {
@@ -57,8 +60,9 @@ namespace networking {
                 }
                 std::cout << "WebSocket client connected\n";
                 asio::post(self->server.stateStrand, [self]() {
+                    if (!self->controller) return;
                     auto payload = std::make_shared<const std::string>(
-                        self->server.controller.snapshotMessage());
+                        self->controller->snapshotMessage());
                     self->send(std::move(payload));
                 });
                 self->doRead();
@@ -78,11 +82,13 @@ namespace networking {
                     std::string message = beast::buffers_to_string(self->buffer.data());
                     asio::post(self->server.stateStrand,
                         [self, message = std::move(message)]() mutable {
-                            if (self->closed) return;
+                            if (self->closed || !self->controller) return;
                             SimulationController::Response response =
-                                self->server.controller.handleMessage(message);
+                                self->controller->handleMessage(message);
+                            // nobody else is in this world
                             if (!response.toAll.empty()) {
-                                self->server.broadcast(std::move(response.toAll));
+                                self->send(std::make_shared<const std::string>(
+                                    std::move(response.toAll)));
                             }
                             if (!response.toSender.empty()) {
                                 self->send(std::make_shared<const std::string>(
@@ -129,7 +135,10 @@ namespace networking {
             beast::error_code error;
             beast::get_lowest_layer(ws).socket().shutdown(tcp::socket::shutdown_both, error);
             beast::get_lowest_layer(ws).socket().close(error);
-            server.removeSession(shared_from_this());
+            auto self = shared_from_this();
+            server.removeSession(self);
+            // the world goes away on the strand that works on worlds
+            asio::post(server.stateStrand, [self]() { self->controller.reset(); });
         }
     };
 
@@ -188,22 +197,19 @@ namespace networking {
                 const float dt = std::chrono::duration<float>(now - lastTick).count();
                 lastTick = now;
 
-                const std::string message = controller.tick(dt);
-                if (!message.empty()) broadcast(message);
+                std::vector<std::shared_ptr<Session>> targets;
+                {
+                    std::lock_guard<std::mutex> lock(sessionsMutex);
+                    targets.assign(sessions.begin(), sessions.end());
+                }
+                // every connection's world moves on, and only it hears about it
+                for (const auto& session : targets) {
+                    if (!session->controller) continue;
+                    std::string message = session->controller->tick(dt);
+                    if (!message.empty()) session->send(std::make_shared<const std::string>(std::move(message)));
+                }
                 startTick();
             }));
-    }
-
-    void WebSocketServer::broadcast(std::string message) {
-        auto payload = std::make_shared<const std::string>(std::move(message));
-        std::vector<std::shared_ptr<Session>> targets;
-        {
-            std::lock_guard<std::mutex> lock(sessionsMutex);
-            targets.assign(sessions.begin(), sessions.end());
-        }
-        for (const auto& session : targets) {
-            session->send(payload);
-        }
     }
 
     void WebSocketServer::removeSession(const std::shared_ptr<Session>& session) {

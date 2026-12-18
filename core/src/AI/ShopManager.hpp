@@ -6,18 +6,18 @@
 #include "../objects/Building.hpp"
 
 namespace ai {
-    // this is a singleton
+    // the shops of the world being worked on, every connection has a world of its own
     class ShopManager{
         private:
             std::vector<std::unique_ptr<object::Building>> shops;
-            ShopManager() = default;
         public:
+            static ShopManager* current; // set by SimulationController before it works on its world
+            ShopManager() = default;
             ShopManager(const ShopManager&) = delete;
             ShopManager& operator=(const ShopManager&) = delete;
 
             static ShopManager& getInstance(){
-                static ShopManager crowdManager;
-                return crowdManager;
+                return *current;
             }
 
             void addShop(std::unique_ptr<object::Building>);

@@ -32,13 +32,11 @@ namespace networking {
         asio::steady_timer tickTimer;
         std::chrono::steady_clock::time_point lastTick;
         unsigned tickMs;
-        SimulationController controller;
         std::mutex sessionsMutex;
         std::set<std::shared_ptr<Session>> sessions;
 
         void doAccept();
         void startTick();
-        void broadcast(std::string message);
         void removeSession(const std::shared_ptr<Session>& session);
     };
 }

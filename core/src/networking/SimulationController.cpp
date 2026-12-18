@@ -102,7 +102,18 @@ namespace networking {
         }
     }
 
+    // getInstance() hands out this world's crowd and shops from now on
+    void SimulationController::activate() {
+        ai::CrowdManager::current = &crowd;
+        ai::ShopManager::current = &shops;
+    }
+
+    SimulationController::~SimulationController() {
+        activate();
+    }
+
     std::string SimulationController::snapshotMessage() {
+        activate();
         boost::json::object message;
         message["type"] = "state.snapshot";
         message["seq"] = seq;
@@ -287,6 +298,7 @@ namespace networking {
     }
 
     std::string SimulationController::tick(float dt) {
+        activate();
         if (simulationStatus != "running") return "";
         ai::ShopManager::getInstance().update(dt);
         ai::CrowdManager::getInstance().update(dt, walkways, visiblePeople());
@@ -350,6 +362,7 @@ namespace networking {
     }
 
     SimulationController::Response SimulationController::handleMessage(const std::string& text) {
+        activate();
         std::string requestId;
         try {
             boost::json::value parsed = boost::json::parse(text);

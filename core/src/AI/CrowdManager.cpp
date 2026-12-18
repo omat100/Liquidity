@@ -7,6 +7,8 @@
 #include <cmath>
 
 namespace ai{
+    CrowdManager* CrowdManager::current = nullptr;
+
     namespace {
         const float bodyWidth = 0.6f;
         const float lookAhead = 1.4f;

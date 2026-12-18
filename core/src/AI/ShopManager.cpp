@@ -3,6 +3,8 @@
 #include <random>
 
 namespace ai {
+    ShopManager* ShopManager::current = nullptr;
+
     void ShopManager::addShop(std::unique_ptr<object::Building> person) {
         shops.push_back(std::move(person));
     }
