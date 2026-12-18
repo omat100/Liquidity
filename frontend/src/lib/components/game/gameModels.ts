@@ -372,6 +372,11 @@ export interface BakedImages {
 	trees: Array<{ image: HTMLCanvasElement; aspect: number }>;
 }
 let bakedImages: BakedImages | null = null;
+let snowCanvas: HTMLCanvasElement | null = null;
+/** Shared ground image used by both Game and Simulate. */
+export function getGameSnowCanvas() {
+	return bakedImages?.snow ?? (snowCanvas ??= createSnow(getModel(ASSETS.snowGround.url)));
+}
 
 /**
  * Photographs the real models once with the game's own renderer. The ground, paths and the
@@ -427,7 +432,7 @@ export function bakeImages(
 	};
 
 	if (!bakedImages) {
-		const snow = createSnow(getModel(ASSETS.snowGround.url));
+		const snow = getGameSnowCanvas();
 		const paths: BakedImages['paths'] = {};
 		sun.position.set(-3, 10, 3);
 		for (const shape of ['straight', 'corner', 'tJunction', 'crossroads', 'plaza'] as const) {

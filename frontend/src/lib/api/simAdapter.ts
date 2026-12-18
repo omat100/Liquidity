@@ -241,10 +241,54 @@ async function clearServer() {
 	return current;
 }
 
+type AreaRect = { id: string; x: number; z: number; widthM: number; lengthM: number };
+function contains(a: AreaRect, x: number, z: number) {
+	return x >= a.x && x <= a.x + a.widthM && z >= a.z && z <= a.z + a.lengthM;
+}
+function areaGrid(p: SimulationPayload, rectangles: AreaRect[]) {
+	const { width, length } = p.dimensionsM;
+	const xs = [...new Set([0, width, ...rectangles.flatMap(a => [a.x, a.x + a.widthM])])].sort((a,b) => a-b);
+	const zs = [...new Set([0, length, ...rectangles.flatMap(a => [a.z, a.z + a.lengthM])])].sort((a,b) => a-b);
+	const cells: AreaRect[] = [];
+	for (let i = 0; i < xs.length - 1; i++) for (let j = 0; j < zs.length - 1; j++) {
+		if (xs[i] < 0 || zs[j] < 0 || xs[i+1] > width || zs[j+1] > length) continue;
+		cells.push({ id: i + '-' + j, x: xs[i], z: zs[j], widthM: xs[i+1]-xs[i], lengthM: zs[j+1]-zs[j] });
+	}
+	return cells;
+}
+function movementBlocks(p: SimulationPayload): AreaRect[] {
+	const allowed = p.allowedAreas ?? [];
+	const restricted = p.restrictedAreas ?? [];
+	if (!allowed.length) return restricted;
+	return areaGrid(p, [...allowed, ...restricted]).filter(c =>
+		!allowed.some(a => contains(a, c.x+c.widthM/2, c.z+c.lengthM/2)) ||
+		restricted.some(a => contains(a, c.x+c.widthM/2, c.z+c.lengthM/2))
+	);
+}
+function walkableCells(p: SimulationPayload) {
+	const blocks = movementBlocks(p);
+	const buildings = p.buildings.map(b => ({ id: b.id, x: b.positionM.x-b.footprintM.widthM/2,
+		z: b.positionM.z-b.footprintM.depthM/2, widthM: b.footprintM.widthM, lengthM: b.footprintM.depthM }));
+	const excluded = [...blocks, ...buildings];
+	return areaGrid(p, excluded).filter(c => c.widthM > 0.5 && c.lengthM > 0.5 &&
+		!excluded.some(a => contains(a, c.x+c.widthM/2, c.z+c.lengthM/2)));
+}
+
 async function loadLayout(payload: SimulationPayload) {
+	const blocks = movementBlocks(payload);
+	const freeCells = walkableCells(payload);
+	if (!freeCells.length) throw new Error('No accessible floor remains in this layout.');
+	const snapshot = await backend.getSnapshot();
+	if (blocks.length && (snapshot.version ?? 1) < 4)
+		throw new Error('Movement areas require a backend supporting restricted obstacles (version 4 or newer).');
 	await clearServer();
+	if ((snapshot.version ?? 1) >= 4) await backend.request('simulation.bounds', payload.dimensionsM);
 
 	await requestAll([
+		...blocks.map(area => ['obstacle.add', {
+			id: 'restricted-' + area.id, x: area.x + area.widthM / 2,
+			y: area.z + area.lengthM / 2, widthM: area.widthM, depthM: area.lengthM, restricted: true
+		}] as [string, Record<string, unknown>]),
 		...payload.buildings.map((building) => [
 			'building.add',
 			{
@@ -281,14 +325,15 @@ async function loadLayout(payload: SimulationPayload) {
 		] as [string, Record<string, unknown>])
 	]);
 
-	const peopleCount = Math.max(30, Math.min(120, Math.floor(payload.dimensionsM.width * payload.dimensionsM.length * 0.05)));
+	const peopleCount = Math.max(10, Math.min(500, payload.visitorCount ?? 80));
 	const seededUsers = Array.from({ length: peopleCount }, (_, index) => {
 		const xRatio = ((index * 0.61803398875) % 1);
 		const yRatio = ((index * 0.75487766625) % 1);
+		const cell = freeCells[index % freeCells.length];
 		return {
 			id: `fair-${payload.layoutId}-${index + 1}`,
-			x: 1 + xRatio * Math.max(1, payload.dimensionsM.width - 2),
-			y: 1 + yRatio * Math.max(1, payload.dimensionsM.length - 2)
+			x: cell.x + xRatio * cell.widthM,
+			y: cell.z + yRatio * cell.lengthM
 		};
 	});
 	await requestAll(seededUsers.map((user) => ['user.add', user]));

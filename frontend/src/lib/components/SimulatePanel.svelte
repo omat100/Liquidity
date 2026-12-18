@@ -1,9 +1,9 @@
 <script lang="ts">
-	import { serializeLayoutForBackend, simulationAdapter } from '#lib/api/simAdapter.js';
+	import { simulationAdapter } from '#lib/api/simAdapter.js';
+	import SimulationSettings from './SimulationSettings.svelte';
 	import { fairStore } from '#lib/stores/fairStore.svelte.js';
 	import { formatDimensions } from '#lib/utils/units.js';
 
-	let showPayload = $state(false);
 	const backendUrl = simulationAdapter.getBaseUrl();
 
 	const autoOpenCount = $derived(
@@ -12,16 +12,18 @@
 	const manualOpenCount = $derived(
 		fairStore.activeLayout.openAreas.filter((oa) => !oa.isAutoFilled).length
 	);
-	const serializedPreview = $derived(
-		JSON.stringify(
-			serializeLayoutForBackend(fairStore.activeLayout, fairStore.sizeDefaults),
-			null,
-			2
-		)
-	);
 </script>
 
 <aside class="sim-rail">
+	<section class="panel-section">
+		<div class="sec-head"><span>Scene controls</span></div>
+		<label class="field-row">
+			<span>Visitors · {fairStore.visitorCount}</span>
+			<input type="range" min="10" max="500" step="10" bind:value={fairStore.visitorCount} />
+		</label>
+		<button class="btn-ctrl" onclick={() => fairStore.simSettingsOpen = true}>Venue & movement areas</button>
+		<label><input type="checkbox" bind:checked={fairStore.showHeatmap} /> Crowd heatmap</label>
+	</section>
 	<section class="panel-section">
 		<div class="sec-head">
 			<span>Saved Layouts</span>
@@ -234,23 +236,8 @@
 		{/if}
 	</section>
 
-	<section class="panel-section payload-sec">
-		<div class="sec-head">
-			<span>Backend Adapter Payload</span>
-			<button type="button" class="toggle-btn" onclick={() => (showPayload = !showPayload)}>
-				{showPayload ? 'Hide JSON' : 'Inspect JSON'}
-			</button>
-		</div>
-
-		<p class="sub-note">
-			Layout, size definitions, bidirectional Paths, and auto-filled Open Areas are serialized for the backend simulation service.
-		</p>
-
-		{#if showPayload}
-			<pre class="json-box mono">{serializedPreview}</pre>
-		{/if}
-	</section>
 </aside>
+{#if fairStore.simSettingsOpen}<SimulationSettings />{/if}
 
 <style>
 	.sim-rail {
@@ -505,38 +492,4 @@
 		color: #fde68a;
 	}
 
-	.payload-sec {
-		border-bottom: none;
-		flex: 1;
-		min-height: 0;
-	}
-
-	.toggle-btn {
-		font-size: 10px;
-		font-weight: 600;
-		color: var(--accent-cyan);
-		padding: 2px 7px;
-		border-radius: 5px;
-		border: 1px solid rgba(56, 189, 248, 0.35);
-	}
-
-	.sub-note {
-		margin: 0;
-		font-size: 10px;
-		color: var(--text-muted);
-		line-height: 1.4;
-	}
-
-	.json-box {
-		margin: 0;
-		padding: 8px;
-		border-radius: 8px;
-		background: #040812;
-		border: 1px solid var(--border);
-		font-size: 10px;
-		line-height: 1.4;
-		max-height: 260px;
-		overflow: auto;
-		color: #93c5fd;
-	}
 </style>

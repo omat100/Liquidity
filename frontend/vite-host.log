@@ -1,0 +1,12 @@
+9:57:06 pm [vite] (ssr) connected.
+
+  VITE v8.4.4  ready in 1143 ms
+
+  ➜  Local:   http://localhost:5173/
+  ➜  press h + enter to show help
+200 GET /
+200 GET /_app/env.js
+200 GET /?scene=updated
+200 GET /_app/env.js
+304 GET /?scene=updated
+304 GET /_app/env.js

@@ -5,6 +5,7 @@
 	import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 	import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 	import { fairStore } from '#lib/stores/fairStore.svelte.js';
+	import { loadModels, getVisitorPoses, getGameSnowCanvas } from './game/gameModels.js';
 	import {
 		ASSETS,
 		DECORATION_LAMP_DEFS,
@@ -45,6 +46,81 @@
 	let zoneGroup: THREE.Group | null = null;
 	let previewGroup: THREE.Group | null = null;
 	let crowdMesh: THREE.InstancedMesh | null = null;
+	let restrictionGroup: THREE.Group | null = null;
+	function updateRestrictions() {
+		if (!restrictionGroup) return;
+		disposeGroupChildren(restrictionGroup);
+		if (fairStore.mode !== 'simulate') return;
+		const areas = fairStore.areaPreview ?? fairStore.areaSettings[fairStore.activeLayoutId] ?? [];
+		const { widthM, lengthM } = fairStore.activeLayout;
+		for (const a of areas) {
+			if (!a.restricted || a.widthM <= 0 || a.lengthM <= 0) continue;
+			const mesh = new THREE.Mesh(
+				new THREE.PlaneGeometry(a.widthM, a.lengthM).rotateX(-Math.PI / 2),
+				new THREE.MeshBasicMaterial({ color: '#ef5350', transparent: true, opacity: .28, depthWrite: false, side: THREE.DoubleSide })
+			);
+			mesh.position.set(a.x + a.widthM / 2 - widthM / 2, .18, a.z + a.lengthM / 2 - lengthM / 2);
+			mesh.renderOrder = 5;
+			restrictionGroup.add(mesh);
+		}
+	}
+	let humans: Array<{ body: THREE.InstancedMesh; coat: THREE.InstancedMesh }> = [];
+	let heat: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial> | null = null;
+	let heatCanvas: HTMLCanvasElement | null = null;
+	let heatTexture: THREE.CanvasTexture | null = null;
+	let heatKey: BackendAgentFrame[] | null = null;
+	let heatDimensions = '';
+	function updateHeat() {
+		if (!scene) return;
+		if (fairStore.mode !== 'simulate' || !fairStore.showHeatmap) { if (heat) heat.visible = false; return; }
+		const { widthM: w, lengthM: l } = fairStore.activeLayout;
+		const key = w + ':' + l;
+		if (!heat || heatDimensions !== key) {
+			if (heat) { scene.remove(heat); heat.geometry.dispose(); heat.material.dispose(); heatTexture?.dispose(); }
+			heatCanvas = document.createElement('canvas'); heatCanvas.width = heatCanvas.height = 128;
+			heatTexture = new THREE.CanvasTexture(heatCanvas);
+			heatTexture.colorSpace = THREE.SRGBColorSpace;
+			heat = new THREE.Mesh(new THREE.PlaneGeometry(w,l).rotateX(-Math.PI/2),
+				new THREE.MeshBasicMaterial({ map: heatTexture, transparent: true, depthWrite: false, opacity: .8 }));
+			heat.position.y = .14; scene.add(heat); heatDimensions = key; heatKey = null;
+		}
+		if (!heat.visible) heatKey = null;
+		heat.visible = true;
+		if (heatKey === currentAgents) return;
+		heatKey = currentAgents;
+		const n = 128, density = new Float32Array(n*n), sigma = .8;
+		for (const a of currentAgents) {
+			const cx = a.x/w*n, cz = a.z/l*n;
+			for (let y = Math.max(0, Math.floor(cz-3*sigma/l*n)); y < Math.min(n,cz+3*sigma/l*n); y++)
+				for (let x = Math.max(0, Math.floor(cx-3*sigma/w*n)); x < Math.min(n,cx+3*sigma/w*n); x++) {
+					const d = ((x+.5-cx)*w/n)**2 + ((y+.5-cz)*l/n)**2;
+					density[y*n+x] += Math.exp(-d/(2*sigma*sigma))/(2*Math.PI*sigma*sigma);
+				}
+		}
+		const ctx = heatCanvas!.getContext('2d')!, image = ctx.createImageData(n,n);
+		for (let i=0; i<density.length; i++) {
+			const d = Math.min(1,density[i]/4);
+			if (d < .01) continue;
+			image.data.set([Math.round(34+221*Math.min(1,d*2)), Math.round(197*(1-d)), Math.round(94*(1-d)), Math.round(90+140*d)], i*4);
+		}
+		ctx.putImageData(image,0,0); heatTexture!.needsUpdate = true;
+	}
+	const humanMaterial = new THREE.MeshLambertMaterial({ vertexColors: true });
+	const coats = ['#3975a8','#d35b48','#687d48','#8b5b9c','#db9941','#367e80'].map(c => new THREE.Color(c));
+	const humanMatrix = new THREE.Matrix4(), humanRotation = new THREE.Quaternion();
+	const humanUp = new THREE.Vector3(0,1,0), humanScale = new THREE.Vector3(1,1,1);
+	async function installHumans(target: THREE.Scene) {
+		await loadModels([ASSETS.humans.shopkeeper.url!]);
+		if (scene !== target) return;
+		const poses = getVisitorPoses();
+		if (!poses) return;
+		const make = (geometry: THREE.BufferGeometry) => {
+			const mesh = new THREE.InstancedMesh(geometry, humanMaterial, MAX_AGENTS);
+			mesh.frustumCulled = false; mesh.count = 0; target.add(mesh); return mesh;
+		};
+		humans = [...poses.walk, poses.idle].map(p => ({ body: make(p.body), coat: make(p.coat) }));
+		for (const p of humans) p.coat.setColorAt(0, new THREE.Color());
+	}
 	let currentAgents: BackendAgentFrame[] = [];
 	let previousAgents = new Map<string, BackendAgentFrame>();
 	let frameTime = 0;
@@ -230,6 +306,7 @@
 				const mesh = obj as THREE.Mesh;
 				if (mesh.geometry) mesh.geometry.dispose();
 				const mat = mesh.material;
+				if (mat && !Array.isArray(mat) && mat instanceof THREE.MeshLambertMaterial && mat.map?.userData.ownedPaving) mat.map.dispose();
 				if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
 				else if (mat) mat.dispose();
 			});
@@ -570,50 +647,21 @@
 		const halfL = l / 2;
 		const token = ++assetLoadToken;
 
-		// Immediate procedural fallback ground (kept subtle; GLB snow ground overlays when loaded).
+		// The same baked snow texture and repeat scale as Game mode.
 		const outerGeo = new THREE.PlaneGeometry(w + 120, l + 120);
 		outerGeo.rotateX(-Math.PI / 2);
 		const outer = new THREE.Mesh(
 			outerGeo,
-			new THREE.MeshStandardMaterial({ color: '#09101f', roughness: 0.98 })
+			new THREE.MeshLambertMaterial()
 		);
 		outer.position.y = -0.08;
+		const snowMap = new THREE.CanvasTexture(getGameSnowCanvas());
+		snowMap.colorSpace = THREE.SRGBColorSpace;
+		snowMap.anisotropy = 8;
+		snowMap.wrapS = snowMap.wrapT = THREE.RepeatWrapping;
+		snowMap.repeat.set((w + 120) / 30, (l + 120) / 30);
+		outer.material.map = snowMap;
 		worldGroup.add(outer);
-
-		const plazaGeo = new THREE.PlaneGeometry(w, l);
-		plazaGeo.rotateX(-Math.PI / 2);
-		const plaza = new THREE.Mesh(
-			plazaGeo,
-			new THREE.MeshStandardMaterial({ color: '#141e33', roughness: 0.9, metalness: 0.08 })
-		);
-		plaza.name = 'procedural-ground-fallback';
-		plaza.position.y = -0.02;
-		worldGroup.add(plaza);
-
-		// Mapped asset: snow_ground.glb as base surface for open/unoccupied park areas.
-		void (async () => {
-			const template = await ensureModelTemplate(ASSETS.snowGround.url!);
-			if (!worldGroup || token !== assetLoadToken || !template) return;
-			// Remove procedural fallback plane once real ground is ready.
-			const fallback = worldGroup.getObjectByName('procedural-ground-fallback');
-			if (fallback) {
-				worldGroup.remove(fallback);
-				fallback.traverse((obj) => {
-					const mesh = obj as THREE.Mesh;
-					mesh.geometry?.dispose?.();
-					const mat = mesh.material as any;
-					if (Array.isArray(mat)) mat.forEach((m: any) => m.dispose?.());
-					else mat?.dispose?.();
-				});
-			}
-			const ground = fitModelToFootprint(template, w, l, undefined, { uniformXZ: false });
-			ground.position.y = -0.02; // sit on ground plane level
-			// Re-fit after position nudge: ensure base rests at ~ -0.02
-			const { box } = measureBounds(ground);
-			ground.position.y += -0.02 - box.min.y;
-			ground.name = 'snow-ground';
-			worldGroup.add(ground);
-		})();
 
 		// Crisp metric grid lines inside layout bounds
 		const pts: number[] = [];
@@ -748,6 +796,23 @@
 			return model;
 		};
 
+		// Reserve a visible spot for the game-style Ferris wheel before placing trees.
+		const wheelSpots: Array<{ x: number; z: number }> = [];
+		for (let x = 4.5; x <= w - 4.5; x += 1.5)
+			for (let z = 4.5; z <= l - 4.5; z += 1.5) wheelSpots.push({ x, z });
+		wheelSpots.sort((a,b) =>
+			Math.hypot(a.x-w*.5, a.z-l*.28) - Math.hypot(b.x-w*.5, b.z-l*.28));
+		let wheelRadius = 4.5;
+		let wheelSpot = wheelSpots.find(p => canPlaceDecoration(p.x, p.z, wheelRadius, w, l, layout.buildings, sizeDefaults, placed));
+		if (!wheelSpot) {
+			wheelRadius = 2.5;
+			wheelSpot = wheelSpots.find(p => canPlaceDecoration(p.x, p.z, wheelRadius, w, l, layout.buildings, sizeDefaults, placed));
+		}
+		if (wheelSpot) {
+			await addModel(RIDE_DEFS[0], wheelSpot.x, wheelSpot.z, wheelRadius*1.7, wheelRadius*1.7, wheelRadius*2, 0);
+			placed.push({ ...wheelSpot, r: wheelRadius });
+		}
+
 		// --- Trees (decorations) around perimeter and corners ---
 		const treeDefs = DECORATION_TREE_DEFS;
 		const treeSlots: Array<{ x: number; z: number }> = [];
@@ -818,7 +883,6 @@
 
 		// --- Rides (mapped ride assets) - placed in open areas where they fit ---
 		const rideTargets = [
-			{ def: RIDE_DEFS[0], tw: 8, td: 8, th: 8, r: 4.5 }, // ferris wheel (ultraLarge)
 			{ def: RIDE_DEFS[1], tw: 4.5, td: 4.5, th: 3.2, r: 2.6 }, // spinning cup (large)
 			{ def: RIDE_DEFS[2], tw: 5.5, td: 3.5, th: 4.0, r: 3.0 } // swinging ship (large)
 		];
@@ -841,7 +905,7 @@
 			for (let tries = 0; tries < rideCandidates.length && !placedRide; tries++) {
 				const c = rideCandidates[(rideCandidateIdx + tries) % rideCandidates.length];
 				if (!canPlaceDecoration(c.x, c.z, ride.r, w, l, layout.buildings, sizeDefaults, placed)) continue;
-				await addModel(ride.def, c.x, c.z, ride.tw, ride.td, ride.th, 0);
+				await addModel(ride.def, c.x, c.z, ride.tw, ride.td, ride.th, 0, { animate: true, kind: 'ride' });
 				placed.push({ x: c.x, z: c.z, r: ride.r });
 				placedRide = true;
 				rideCandidateIdx = (rideCandidateIdx + tries + 1) % rideCandidates.length;
@@ -982,6 +1046,36 @@
 		void rebuildDecorations(token);
 	}
 
+	let pavingCanvas: HTMLCanvasElement | null = null;
+	function cleanPaving(width: number, depth: number) {
+		if (!pavingCanvas) {
+			pavingCanvas = document.createElement('canvas');
+			pavingCanvas.width = pavingCanvas.height = 1024;
+			const ctx = pavingCanvas.getContext('2d')!;
+			ctx.fillStyle = '#78858c';
+			ctx.fillRect(0, 0, 1024, 1024);
+			// Seamless staggered stone courses with fine, low-contrast joints.
+			const colors = ['#a8b3b9', '#adb7bc', '#a4afb5', '#aab5ba'];
+			for (let row = 0; row < 8; row++) {
+				for (let col = -1; col <= 8; col++) {
+					const x = col * 128 + (row % 2) * 64;
+					const y = row * 128;
+					ctx.fillStyle = colors[((col + 8) * 3 + row * 7) % colors.length];
+					ctx.fillRect(x + 2, y + 2, 124, 124);
+				}
+			}
+		}
+		const texture = new THREE.CanvasTexture(pavingCanvas);
+		texture.colorSpace = THREE.SRGBColorSpace;
+		texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+		texture.repeat.set(width / 4, depth / 4);
+		texture.anisotropy = Math.min(8, renderer?.capabilities.getMaxAnisotropy() ?? 1);
+		texture.magFilter = THREE.LinearFilter;
+		texture.minFilter = THREE.LinearMipMapLinearFilter;
+		texture.userData.ownedPaving = true;
+		return texture;
+	}
+
 	function addPathMesh(
 		group: THREE.Group,
 		p: PathZone,
@@ -994,6 +1088,19 @@
 		const dz = p.z2 - p.z1;
 		const len = Math.max(0.5, Math.hypot(dx, dz));
 		const angle = Math.atan2(dz, dx);
+
+		if (fairStore.mode === 'simulate') {
+			const surface = new THREE.Mesh(
+				new THREE.PlaneGeometry(len, p.widthM).rotateX(-Math.PI / 2),
+				new THREE.MeshLambertMaterial({ map: cleanPaving(len, p.widthM), side: THREE.DoubleSide })
+			);
+			surface.position.set((p.x1+p.x2)/2-halfW, .07, (p.z1+p.z2)/2-halfL);
+			surface.rotation.y = -angle;
+			surface.userData = { zoneId: p.id };
+			surface.receiveShadow = true;
+			group.add(surface);
+			return;
+		}
 
 		// Procedural fallback (keeps direction arrows/selection clear).
 		const tex = createPathArrowTexture(Math.max(1, Math.round(len / 4)));
@@ -1052,6 +1159,17 @@
 		halfL: number,
 		selected: boolean
 	) {
+		if (fairStore.mode === 'simulate') {
+			const surface = new THREE.Mesh(
+				new THREE.PlaneGeometry(oa.widthM, oa.lengthM).rotateX(-Math.PI / 2),
+				new THREE.MeshLambertMaterial({ map: cleanPaving(oa.widthM, oa.lengthM), color: '#e3e9ec', side: THREE.DoubleSide })
+			);
+			surface.position.set(oa.x+oa.widthM/2-halfW, .035, oa.z+oa.lengthM/2-halfL);
+			surface.userData = { zoneId: oa.id };
+			surface.receiveShadow = true;
+			group.add(surface);
+			return;
+		}
 		const tex = createOpenAreaTexture(Boolean(oa.isAutoFilled));
 		tex.repeat.set(Math.max(1, Math.round(oa.widthM / 6)), Math.max(1, Math.round(oa.lengthM / 6)));
 		const geo = new THREE.PlaneGeometry(oa.widthM, oa.lengthM);
@@ -1201,6 +1319,7 @@
 
 	function updateAgentInstances() {
 		if (!crowdMesh) return;
+		for (const p of humans) p.body.count = p.coat.count = 0;
 		const agents = currentAgents;
 		if (fairStore.mode !== 'simulate' || agents.length === 0) {
 			crowdMesh.count = 0;
@@ -1210,7 +1329,7 @@
 		const halfW = layout.widthM / 2;
 		const halfL = layout.lengthM / 2;
 		const count = Math.min(agents.length, MAX_AGENTS);
-		crowdMesh.count = count;
+		crowdMesh.count = humans.length ? 0 : count;
 		const blend = Math.min(1, (performance.now() - frameTime) / frameGapMs);
 		for (let i = 0; i < count; i++) {
 			const agent = agents[i];
@@ -1221,10 +1340,26 @@
 				from.z + (agent.z - from.z) * blend - halfL
 			);
 			dummy.scale.set(1, 1, 1);
-			dummy.updateMatrix();
-			crowdMesh.setMatrixAt(i, dummy.matrix);
+			if (humans.length) {
+				const dx = agent.x-from.x, dz = agent.z-from.z;
+				const moving = Math.hypot(dx,dz) > 0.001;
+				const walkCount = humans.length-1;
+				const pose = humans[moving ? Math.floor(performance.now()/100 + i*1.37) % walkCount : walkCount];
+				humanRotation.setFromAxisAngle(humanUp, moving ? Math.atan2(dx,dz) : Math.PI);
+				humanMatrix.compose(dummy.position, humanRotation, humanScale);
+				pose.body.setMatrixAt(pose.body.count++, humanMatrix);
+				pose.coat.setMatrixAt(pose.coat.count, humanMatrix);
+				pose.coat.setColorAt(pose.coat.count++, coats[i % coats.length]);
+			} else {
+				dummy.updateMatrix();
+				crowdMesh.setMatrixAt(i, dummy.matrix);
+			}
 		}
 		crowdMesh.instanceMatrix.needsUpdate = true;
+		for (const p of humans) {
+			p.body.instanceMatrix.needsUpdate = p.coat.instanceMatrix.needsUpdate = true;
+			if (p.coat.instanceColor) p.coat.instanceColor.needsUpdate = true;
+		}
 	}
 
 	function setCameraView(preset: 'perspective' | 'top') {
@@ -1452,8 +1587,8 @@
 		if (!hostEl) return;
 
 		scene = new THREE.Scene();
-		scene.background = new THREE.Color('#060c19');
-		scene.fog = new THREE.FogExp2('#060c19', 0.0045);
+		scene.background = new THREE.Color('#d5e6f2');
+		scene.fog = new THREE.Fog('#d5e6f2', 120, 230);
 
 		const w = hostEl.clientWidth || 800;
 		const h = hostEl.clientHeight || 500;
@@ -1471,16 +1606,18 @@
 		controls.minDistance = 12;
 		controls.maxDistance = 190;
 
-		scene.add(new THREE.AmbientLight('#9ec5f8', 0.85));
-		const moon = new THREE.DirectionalLight('#e0f2fe', 0.9);
+		scene.add(new THREE.AmbientLight('#e6f2ff', 1.6));
+		const moon = new THREE.DirectionalLight('#fff2d9', 2.2);
 		moon.position.set(-28, 55, 24);
 		scene.add(moon);
 
 		worldGroup = new THREE.Group();
+		restrictionGroup = new THREE.Group();
 		zoneGroup = new THREE.Group();
 		buildingGroup = new THREE.Group();
 		previewGroup = new THREE.Group();
-		scene.add(worldGroup, zoneGroup, buildingGroup, previewGroup);
+		scene.add(worldGroup, zoneGroup, buildingGroup, previewGroup, restrictionGroup);
+		updateRestrictions();
 
 		const agentGeo = new THREE.CapsuleGeometry(0.28, 0.82, 4, 8);
 		agentGeo.translate(0, 0.7, 0);
@@ -1489,6 +1626,7 @@
 		crowdMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
 		crowdMesh.count = 0;
 		scene.add(crowdMesh);
+		void installHumans(scene);
 
 		// Winter snow atmosphere
 		const snowCount = 700;
@@ -1558,6 +1696,7 @@
 			}
 
 			updateAgentInstances();
+			updateHeat();
 
 			if (renderer && scene && camera) {
 				renderer.render(scene, camera);
@@ -1602,6 +1741,16 @@
 		void fairStore.activeLayout.openAreas;
 		void fairStore.selectedZoneId;
 		rebuildZones();
+	});
+
+	$effect(() => {
+		void fairStore.areaPreview;
+		void fairStore.areaSettings;
+		void fairStore.activeLayout.id;
+		void fairStore.activeLayout.widthM;
+		void fairStore.activeLayout.lengthM;
+		void fairStore.mode;
+		updateRestrictions();
 	});
 
 	$effect(() => {

@@ -30,6 +30,21 @@ import { fillUnassignedAsOpenArea } from '#lib/utils/zones.js';
 export type EditDialogType = 'none' | 'add_stall' | 'add_path_area' | 'edit_asset_setting';
 
 export class FairStore {
+	visitorCount = $state(80);
+	showHeatmap = $state(false);
+	simSettingsOpen = $state(false);
+	areaPreview = $state<Array<{ id: string; x: number; z: number; widthM: number; lengthM: number; restricted: boolean }> | null>(null);
+	areaSettings = $state<Record<string, Array<{ id: string; x: number; z: number; widthM: number; lengthM: number; restricted: boolean }>>>({});
+
+	setSimulationAreas(areas: Array<{ id: string; x: number; z: number; widthM: number; lengthM: number; restricted: boolean }>) {
+		this.areaSettings = { ...this.areaSettings, [this.activeLayoutId]: areas };
+	}
+
+	resizeSimulationVenue(width: number, length: number) {
+		if (!Number.isFinite(width) || !Number.isFinite(length) || width < this.activeLayout.widthM || length < this.activeLayout.lengthM || width > 150 || length > 150) return false;
+		this.updateActiveLayout(layout => { layout.widthM = width; layout.lengthM = length; });
+		return true;
+	}
 	savedLayouts = $state<FairLayout[]>(FAIR_PRESETS.map(cloneFairLayout));
 	activeLayoutId = $state<string>(FAIR_PRESETS[0].id);
 	mode = $state<EditorMode>('simulate');
@@ -588,6 +603,10 @@ export class FairStore {
 			return;
 		}
 		const payload = serializeLayoutForBackend(this.activeLayout, this.sizeDefaults);
+		payload.visitorCount = this.visitorCount;
+		const areas = this.areaSettings[this.activeLayoutId] ?? [];
+		payload.restrictedAreas = areas.filter(a => a.restricted);
+		payload.allowedAreas = areas.filter(a => !a.restricted);
 		this.simState = await simulationAdapter.start(payload);
 	}
 
