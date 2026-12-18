@@ -45,6 +45,11 @@ impl MemberService {
         members.iter().find(|m| m.member_id == member_id)
     }
 
+    pub fn get_member_by_user(&self, session_id: Uuid, user_id: &str) -> Option<&SessionMember> {
+        let members = self.members.get(&session_id)?;
+        members.iter().find(|m| m.user_id == user_id)
+    }
+
     pub fn get_members(&self, session_id: Uuid) -> Option<&Vec<SessionMember>> {
         self.members.get(&session_id)
     }

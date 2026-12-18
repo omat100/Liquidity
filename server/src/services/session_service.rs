@@ -24,6 +24,10 @@ impl SessionService {
         self.sessions.get(&session_id)
     }
 
+    pub fn get_session_mut(&mut self, session_id: Uuid) -> Option<&mut Session> {
+        self.sessions.get_mut(&session_id)
+    }
+
     pub fn start_session(&mut self, session_id: Uuid) -> Result<(), String> {
         let session = self
             .sessions

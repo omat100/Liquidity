@@ -1,6 +1,7 @@
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Role {
     Owner,
     Editor,
@@ -8,7 +9,7 @@ pub enum Role {
 }
 
 // user_id is string because it comes from flask
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct SessionMember {
     pub member_id: Uuid,
     pub user_id: String,

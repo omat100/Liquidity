@@ -1,0 +1,127 @@
+use axum::{
+    Extension,
+    extract::{
+        Path, State,
+        ws::{Message, WebSocket, WebSocketUpgrade},
+    },
+    http::StatusCode,
+    response::Response,
+};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::json;
+use tokio::sync::broadcast;
+use uuid::Uuid;
+
+use crate::state::SharedState;
+
+// a player's live connection to their session's room
+pub async fn session_socket(
+    State(state): State<SharedState>,
+    Extension(user_id): Extension<String>,
+    Path(session_id): Path<Uuid>,
+    ws: WebSocketUpgrade,
+) -> Result<Response, StatusCode> {
+    let (member_id, room, welcome) = {
+        let state = state.read().await;
+        let member = state
+            .members
+            .get_member_by_user(session_id, &user_id)
+            .ok_or(StatusCode::FORBIDDEN)?;
+        let room = state.rooms.get(&session_id).ok_or(StatusCode::NOT_FOUND)?;
+        let session = state.sessions.get_session(session_id).ok_or(StatusCode::NOT_FOUND)?;
+        let welcome = json!({
+            "type": "room.welcome",
+            "member_id": member.member_id,
+            "session": session,
+            "members": state.members.get_members(session_id),
+            "park": session.park
+        });
+        (member.member_id, room.subscribe(), welcome)
+    };
+    Ok(ws.on_upgrade(move |socket| run_socket(socket, state, session_id, member_id, room, welcome)))
+}
+
+async fn run_socket(
+    socket: WebSocket,
+    state: SharedState,
+    session_id: Uuid,
+    member_id: Uuid,
+    mut room: broadcast::Receiver<String>,
+    welcome: serde_json::Value,
+) {
+    let (mut sender, mut receiver) = socket.split();
+    if sender.send(Message::Text(welcome.to_string().into())).await.is_err() {
+        return;
+    }
+    let online = |kind: &str| json!({"type": kind, "member_id": member_id});
+    state.read().await.broadcast(session_id, online("member.online"));
+
+    loop {
+        tokio::select! {
+            message = room.recv() => match message {
+                Ok(text) => {
+                    // a kicked player gets disconnected
+                    if text.contains("\"member.left\"")
+                        && state.read().await.members.get_member(session_id, member_id).is_none()
+                    {
+                        break;
+                    }
+                    if sender.send(Message::Text(text.into())).await.is_err() {
+                        break;
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(_) => break, // session ended
+            },
+            message = receiver.next() => match message {
+                Some(Ok(Message::Text(text))) => {
+                    if let Some(answer) = handle_message(&state, session_id, member_id, text.as_str()).await {
+                        if sender.send(Message::Text(answer.to_string().into())).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+                Some(Ok(_)) => {}
+                _ => break,
+            },
+        }
+    }
+    state.read().await.broadcast(session_id, online("member.offline"));
+}
+
+// returns an answer for this player only, edits go to the engine and come back to everyone
+async fn handle_message(
+    state: &SharedState,
+    session_id: Uuid,
+    member_id: Uuid,
+    text: &str,
+) -> Option<serde_json::Value> {
+    let message: serde_json::Value = match serde_json::from_str(text) {
+        Ok(message) => message,
+        Err(_) => return Some(json!({"type": "error", "message": "Message must be JSON"})),
+    };
+    let request_id = message.get("requestId").cloned();
+    let error = |text: &str| Some(json!({"type": "error", "message": text, "requestId": request_id}));
+    let state = state.read().await;
+    match message["type"].as_str() {
+        Some("ping") => Some(json!({"type": "pong", "requestId": request_id})),
+        Some("state.get") => Some(json!({
+            "type": "state.snapshot",
+            "requestId": request_id,
+            "state": state.sessions.get_session(session_id).map(|s| &s.park)
+        })),
+        Some(_) => {
+            if !state.permissions.can_edit(&state.members, session_id, member_id) {
+                return error("Viewers can't edit");
+            }
+            match state.engines.get(&session_id) {
+                Some(engine) => {
+                    let _ = engine.tx.send(text.to_string());
+                    None
+                }
+                None => error("Session hasn't started"),
+            }
+        }
+        None => error("Missing message type"),
+    }
+}

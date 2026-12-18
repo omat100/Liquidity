@@ -1,6 +1,7 @@
+use serde::Serialize;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub enum SessionStatus {
     Waiting,
     Active,
@@ -8,13 +9,15 @@ pub enum SessionStatus {
 }
 
 // owner_id is string because it comes from flask
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Session {
     pub session_id: Uuid,
     pub owner_id: String,
     pub name: String,
     pub status: SessionStatus,
     pub max_players: usize,
+    #[serde(skip)]
+    pub park: serde_json::Value, // latest engine snapshot, sent to players when they join
 }
 
 impl Session {
@@ -25,6 +28,7 @@ impl Session {
             name,
             status: SessionStatus::Waiting,
             max_players: 8,
+            park: serde_json::Value::Null,
         }
     }
 
