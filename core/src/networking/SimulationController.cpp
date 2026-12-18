@@ -67,6 +67,11 @@ namespace networking {
             out.push_back('"');
         }
 
+        bool boolOr(const boost::json::object& object, const char* key, bool fallback) {
+            auto it = object.find(key);
+            return it != object.end() && it->value().is_bool() ? it->value().as_bool() : fallback;
+        }
+
         double numberOr(const boost::json::object& object, const char* key, double fallback) {
             auto it = object.find(key);
             if (it == object.end()) return fallback;
@@ -226,6 +231,7 @@ namespace networking {
             entry["x"] = info.building->getPosition().x;
             entry["y"] = info.building->getPosition().y;
             entry["served"] = info.building->getServed();
+            entry["open"] = info.building->isOpen();
             buildingArray.push_back(std::move(entry));
         }
         state["buildings"] = std::move(buildingArray);
@@ -256,6 +262,9 @@ namespace networking {
             areaArray.push_back(std::move(entry));
         }
         state["openAreas"] = std::move(areaArray);
+
+        // raise when a page needs something an older server can't do
+        state["version"] = 2;
 
         boost::json::array obstacleArray;
         for (const auto& obstacle : obstacles) {
@@ -408,6 +417,7 @@ namespace networking {
                 object::People* pointer = person.get();
                 pointer->setId(id);
                 pointer->setSpeed(randomSpeed());
+                pointer->setStaff(boolOr(*payload, "staff", false));
                 ai::CrowdManager::getInstance().addPerson(std::move(person));
                 userById[id] = pointer;
                 return updated("user.add", requestId);
@@ -535,6 +545,7 @@ namespace networking {
                 pointer->setSize(parseSize(info.size));
                 pointer->setFootprint(static_cast<float>(numberOr(*payload, "widthM", 5.0)),
                                       static_cast<float>(numberOr(*payload, "depthM", 4.0)));
+                pointer->setOpen(boolOr(*payload, "open", true));
                 buildings[pointer] = info;
                 buildingById[id] = pointer;
                 return updated("building.add", requestId);
@@ -565,6 +576,7 @@ namespace networking {
                     info.size = stringOr(*payload, "size", info.size);
                     building->setSize(parseSize(info.size));
                 }
+                if (payload->contains("open")) building->setOpen(boolOr(*payload, "open", true));
                 return updated("building.update", requestId);
             }
 

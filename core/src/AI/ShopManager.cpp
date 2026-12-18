@@ -18,8 +18,11 @@ namespace ai {
             if (shop->hasSpace()) open.push_back(shop.get());
         }
         if (open.empty()) {
-            for (const auto& shop : shops) open.push_back(shop.get());
+            for (const auto& shop : shops) {
+                if (shop->isOpen()) open.push_back(shop.get());
+            }
         }
+        if (open.empty()) return nullptr;
         std::uniform_int_distribution<size_t> dist(0, open.size() - 1);
         return open[dist(rng)];
     }

@@ -13,6 +13,7 @@
 		getPathShape,
 		getVisitorPoses,
 		loadModels,
+		MECHANIC_COAT,
 		type BakedImages,
 		type ItemModel,
 		type PathShape
@@ -39,7 +40,10 @@
 	const crowdGroup = new THREE.Group();
 	scene.add(itemsGroup, plantsGroup, tilesGroup, ghostGroup, crowdGroup);
 
-	const built = new Map<string, { item: ParkItem; model: ItemModel }>();
+	/** time only runs while the ride does */
+	const built = new Map<string, { item: ParkItem; model: ItemModel; time: number }>();
+	const broken = $derived(gameStore.items.filter((item) => gameStore.isBroken(item.id)));
+	const signs: Record<string, HTMLElement | null> = $state({});
 	let grid: THREE.GridHelper;
 	let ring: THREE.Mesh;
 	let tileCursor: THREE.Mesh;
@@ -101,7 +105,7 @@
 			}
 			let entry = built.get(item.id);
 			if (!entry) {
-				entry = { item, model: createItemModel(def, item.size) };
+				entry = { item, model: createItemModel(def, item.size), time: 0 };
 				itemsGroup.add(entry.model.group);
 				built.set(item.id, entry);
 			}
@@ -504,7 +508,9 @@
 			const toZ = agent.z - HALF;
 			let walker = walkers.get(agent.id);
 			if (!walker || Math.hypot(toX - walker.x, toZ - walker.z) > 4) {
-				const coat = walker?.coat ?? new THREE.Color(COATS[nextCoat++ % COATS.length]);
+				const coat =
+					walker?.coat ??
+					new THREE.Color(agent.id.startsWith('mechanic-') ? MECHANIC_COAT : COATS[nextCoat++ % COATS.length]);
 				walker = { x: toX, z: toZ, heading: Math.PI, step: Math.random(), speed: 0, coat, seen: 0 };
 				walkers.set(agent.id, walker);
 			}
@@ -557,6 +563,16 @@
 		setTimeout(() => (coinPops = coinPops.filter((other) => other.id !== pop.id)), 1300);
 	}
 
+	/** Keeps the wrench sign above its ride on the screen. */
+	function placeSign(item: ParkItem) {
+		const sign = signs[item.id];
+		const entry = built.get(item.id);
+		if (!sign || !entry) return;
+		const height = Math.min(entry.model.heightM, 6) + 1;
+		const at = new THREE.Vector3(item.x - HALF, height, item.z - HALF).project(camera);
+		sign.style.transform = `translate(${((at.x + 1) / 2) * host.clientWidth}px, ${((1 - at.y) / 2) * host.clientHeight}px)`;
+	}
+
 	onMount(() => {
 		let stopped = false;
 		let handle = 0;
@@ -596,8 +612,13 @@
 			timer.update(now);
 			const dt = Math.min(timer.getDelta(), 0.1);
 			controls.update();
-			if (!gameStore.paused) for (const { model } of built.values()) model.animate?.(timer.getElapsed());
+			for (const entry of built.values()) {
+				if (!entry.model.animate || gameStore.paused || gameStore.isBroken(entry.item.id)) continue;
+				entry.time += dt;
+				entry.model.animate(entry.time);
+			}
 			drawCrowd(dt);
+			for (const item of broken) placeSign(item);
 			renderer.render(scene, camera);
 		};
 
@@ -661,6 +682,24 @@
 	<div class="loading">Getting the snow ready…</div>
 {/if}
 
+{#each broken as item (item.id)}
+	<div class="sign" bind:this={signs[item.id]}>
+		<button
+			type="button"
+			aria-label="{getGameItem(item.key)!.name} broke down"
+			onclick={() => {
+				gameStore.cancel();
+				gameStore.category = null;
+				gameStore.selectedId = item.id;
+			}}
+		>
+			<svg viewBox="0 0 24 24" aria-hidden="true">
+				<path d="M21.500 6.500a6 6 0 01-7.900 6.600l-7.300 7.600a2.200 2.200 0 01-3.100-3.100l7.600-7.300A6 6 0 0117.500 2.500L14 6l.8 3.200L18 10z" />
+			</svg>
+		</button>
+	</div>
+{/each}
+
 {#each coinPops as pop (pop.id)}
 	<div class="pop" style="left:{pop.x}px;top:{pop.y}px">+{pop.coins}</div>
 {/each}
@@ -692,6 +731,40 @@
 		font-weight: 600;
 	}
 
+	.sign {
+		position: absolute;
+		left: 0;
+		top: 0;
+		width: 0;
+		height: 0;
+	}
+
+	.sign button {
+		position: absolute;
+		translate: -50% -100%;
+		width: 48px;
+		height: 48px;
+		display: grid;
+		place-items: center;
+		border-radius: 16px;
+		background: #e5533d;
+		border: 3px solid #fff8e7;
+		box-shadow: 0 4px 10px rgba(60, 20, 10, 0.45);
+		animation: bob 0.9s ease-in-out infinite alternate;
+	}
+
+	.sign svg {
+		width: 26px;
+		height: 26px;
+		fill: #fff;
+	}
+
+	@keyframes bob {
+		to {
+			margin-top: -7px;
+		}
+	}
+
 	.pop {
 		position: absolute;
 		pointer-events: none;
@@ -717,7 +790,8 @@
 	}
 
 	@media (prefers-reduced-motion: reduce) {
-		.pop {
+		.pop,
+		.sign button {
 			animation: none;
 		}
 	}

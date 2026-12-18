@@ -16,6 +16,7 @@ type BackendUser = { id: string; x: number; y: number; state?: string; targetBui
 type BackendState = {
 	users?: BackendUser[];
 	obstacles?: Array<{ id: string }>;
+	version?: number;
 	buildings?: Array<{ id: string }>;
 	paths?: Array<{ id: string }>;
 	openAreas?: Array<{ id: string }>;
@@ -432,7 +433,7 @@ export const simulationAdapter: SimulationBackendAdapter = {
 
 	async loadPark(items) {
 		const before = await clearServer();
-		if (!before.obstacles) throw new Error('old-server');
+		if ((before.version ?? 1) < 2) throw new Error('old-server');
 		await requestAll(items.map((item) => [`${item.type}.add`, item.payload]));
 		await backend.request('simulation.start');
 	}

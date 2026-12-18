@@ -4,6 +4,8 @@ import {
 	getItemFootprint,
 	getItemVisitors,
 	getUpgrade,
+	MECHANICS,
+	UPKEEP,
 	type GameCategory,
 	type GameItemDef,
 	type GameSize,
@@ -32,6 +34,9 @@ export interface ParkItem {
 interface ItemStats {
 	served: number;
 	earned: number;
+	/** Rides only, in percent. Missing means as good as new. */
+	condition?: number;
+	broken?: boolean;
 }
 
 interface SavedPark {
@@ -39,6 +44,7 @@ interface SavedPark {
 	tiles: Record<string, TileKind>;
 	stats: Record<string, ItemStats>;
 	coins: number;
+	mechanics?: number;
 }
 
 interface Rect {
@@ -98,7 +104,8 @@ function loadPark(): SavedPark {
 			),
 			tiles: { ...saved.tiles, [GATE_TILE]: 'path' },
 			stats: saved.stats ?? {},
-			coins: Math.max(0, saved.coins)
+			coins: Math.max(0, saved.coins),
+			mechanics: Math.max(0, Math.min(MECHANICS.max, Math.floor(saved.mechanics ?? 0) || 0))
 		};
 	} catch {
 		return emptyPark();
@@ -118,12 +125,18 @@ function toServer(item: ParkItem): { type: 'building' | 'obstacle'; payload: Rec
 	};
 }
 
+const WAGE_SECONDS = 15;
+const isMechanic = (agent: BackendAgentFrame) => agent.id.startsWith('mechanic-');
+
 class GameStore {
 	private readonly saved = loadPark();
 	items = $state.raw<ParkItem[]>(this.saved.items);
 	tiles = $state.raw<Record<string, TileKind>>(this.saved.tiles);
 	stats = $state.raw<Record<string, ItemStats>>(this.saved.stats);
 	coins = $state(this.saved.coins);
+	mechanics = $state(this.saved.mechanics ?? 0);
+	/** Seconds a mechanic has worked on each broken ride. */
+	repairs = $state.raw<Record<string, number>>({});
 
 	category = $state<GameCategory | null>(null);
 	placing = $state.raw<Placing | null>(null);
@@ -152,6 +165,8 @@ class GameStore {
 	private timers: Array<ReturnType<typeof setInterval>> = [];
 	private messageTimer: ReturnType<typeof setTimeout> | null = null;
 	private nextVisitor = 0;
+	private unpaidSeconds = 0;
+	private lastStaffCheck = 0;
 	private changed = false;
 
 	selected = $derived(this.items.find((item) => item.id === this.selectedId) ?? null);
@@ -175,7 +190,10 @@ class GameStore {
 			setInterval(() => {
 				if (!this.live && !this.connecting) this.connect();
 			}, 4000),
-			setInterval(() => this.updateVisitors(), 350),
+			setInterval(() => {
+				this.updateVisitors();
+				this.updateMechanics();
+			}, 350),
 			setInterval(() => {
 				const now = performance.now();
 				this.earnings = this.earnings.filter((entry) => now - entry.at < 60_000);
@@ -206,13 +224,19 @@ class GameStore {
 			try {
 				if (!this.open) return;
 				const sent = this.items;
-				await simulationAdapter.loadPark(sent.map(toServer));
+				const closed = this.brokenIds();
+				await simulationAdapter.loadPark(
+					sent.map((item) => {
+						const { type, payload } = toServer(item);
+						return { type, payload: { ...payload, open: !closed.includes(item.id) } };
+					})
+				);
 				if (!this.open) return;
 				this.lastServed = {};
 				this.serverProblem = null;
 				this.live = true;
-				// anything built while the park was loading
-				if (this.items !== sent) this.connect();
+				// anything built or repaired while the park was loading
+				if (this.items !== sent || String(closed) !== String(this.brokenIds())) this.connect();
 				else if (this.paused) await simulationAdapter.command('simulation.pause');
 			} catch (err) {
 				this.serverProblem =
@@ -243,15 +267,17 @@ class GameStore {
 		this.agents = [];
 		this.visitors = 0;
 		this.lines = {};
+		this.repairs = {};
 	};
 
 	private handleFrame = (frame: SimulationFrame) => {
 		if (!this.live) return;
 		this.agents = frame.agents;
-		if (this.visitors !== frame.agents.length) this.visitors = frame.agents.length;
+		const visitors = frame.agents.filter((agent) => !isMechanic(agent));
+		if (this.visitors !== visitors.length) this.visitors = visitors.length;
 
 		const lines: Record<string, number> = {};
-		for (const agent of frame.agents) {
+		for (const agent of visitors) {
 			if (agent.state === 'arrived' && agent.buildingId) {
 				lines[agent.buildingId] = (lines[agent.buildingId] ?? 0) + 1;
 			}
@@ -268,8 +294,9 @@ class GameStore {
 			const before = this.stats[item.id] ?? { served: 0, earned: 0 };
 			this.stats = {
 				...this.stats,
-				[item.id]: { served: before.served + fresh, earned: before.earned + coins }
+				[item.id]: { ...before, served: before.served + fresh, earned: before.earned + coins }
 			};
+			this.wear(item, fresh);
 			this.coins += coins;
 			this.earnings.push({ at: performance.now(), coins });
 			this.changed = true;
@@ -277,17 +304,139 @@ class GameStore {
 		}
 	};
 
+	private setStats(id: string, change: Partial<ItemStats>) {
+		this.stats = { ...this.stats, [id]: { ...(this.stats[id] ?? { served: 0, earned: 0 }), ...change } };
+		this.changed = true;
+	}
+
+	getCondition(id: string): number {
+		return this.stats[id]?.condition ?? 100;
+	}
+
+	isBroken(id: string): boolean {
+		return !!this.stats[id]?.broken;
+	}
+
+	private brokenIds(): string[] {
+		return this.items.filter((item) => this.isBroken(item.id)).map((item) => item.id);
+	}
+
+	private wear(item: ParkItem, visitors: number) {
+		const def = getGameItem(item.key)!;
+		if (def.buildingType !== 'Ride' || this.isBroken(item.id)) return;
+		let condition = this.getCondition(item.id);
+		let broken = false;
+		for (let i = 0; i < visitors && !broken; i++) {
+			condition = Math.max(0, condition - UPKEEP.wear);
+			const risk = Math.max(0, 1 - condition / UPKEEP.safeAbove) * UPKEEP.breakChance;
+			broken = condition === 0 || Math.random() < risk;
+		}
+		this.setStats(item.id, { condition, broken });
+		if (!broken) return;
+		this.send('building.update', { id: item.id, open: false });
+		this.say(`${def.name} broke down!${this.mechanics ? '' : ' Hire a mechanic or repair it yourself.'}`);
+	}
+
+	/** What it costs to service a working ride, or to repair a broken one right away. */
+	fixPrice(item: ParkItem): number {
+		const { price } = getGameItem(item.key)!;
+		if (this.isBroken(item.id)) return Math.ceil(price * UPKEEP.repairCost);
+		return Math.ceil((price * UPKEEP.serviceCost * (100 - this.getCondition(item.id))) / 100);
+	}
+
+	fix(item: ParkItem) {
+		const price = this.fixPrice(item);
+		if (price && this.pay(price)) this.setFixed(item.id);
+	}
+
+	private setFixed(id: string) {
+		const wasBroken = this.isBroken(id);
+		this.setStats(id, { condition: 100, broken: false });
+		const { [id]: _done, ...repairs } = this.repairs;
+		this.repairs = repairs;
+		if (wasBroken) this.send('building.update', { id, open: true });
+	}
+
+	hire() {
+		if (this.mechanics >= MECHANICS.max || !this.pay(MECHANICS.hirePrice)) return;
+		this.mechanics++;
+		this.changed = true;
+	}
+
+	letGo() {
+		if (!this.mechanics) return;
+		this.mechanics--;
+		this.changed = true;
+	}
+
+	/** Wages, broken rides, and as many mechanics in the park as were hired. */
+	private updateMechanics() {
+		const now = performance.now();
+		const seconds = Math.min(1.5, (now - this.lastStaffCheck) / 1000);
+		this.lastStaffCheck = now;
+		if (!this.live || this.paused) return;
+
+		this.unpaidSeconds = this.mechanics ? this.unpaidSeconds + seconds : 0;
+		if (this.unpaidSeconds >= WAGE_SECONDS) {
+			this.unpaidSeconds -= WAGE_SECONDS;
+			const wage = (MECHANICS.wagePerMinute * WAGE_SECONDS) / 60;
+			while (this.mechanics && this.coins < this.mechanics * wage) {
+				this.mechanics--;
+				this.say('A mechanic quit: there were no coins for the wages.');
+			}
+			this.coins -= this.mechanics * wage;
+			this.earnings.push({ at: now, coins: -this.mechanics * wage });
+			this.changed = true;
+		}
+
+		const broken = this.items.filter((item) => this.isBroken(item.id));
+		const brokenIds = new Set<string | null | undefined>(broken.map((item) => item.id));
+		const staff = this.agents.filter(isMechanic);
+		const free = staff.filter((agent) => !brokenIds.has(agent.buildingId));
+		if (staff.length < this.mechanics) {
+			this.send('user.add', {
+				id: `mechanic-${Date.now().toString(36)}-${this.nextVisitor++}`,
+				x: PARK_SIZE_M / 2,
+				y: PARK_SIZE_M - 0.8,
+				staff: true
+			});
+		} else if (staff.length > this.mechanics) {
+			const leaving = free[0] ?? staff[0];
+			simulationAdapter.command('user.remove', { id: leaving.id }).catch(() => {});
+			return;
+		}
+
+		for (const item of broken) {
+			const coming = staff.filter((agent) => agent.buildingId === item.id);
+			if (coming.some((agent) => agent.state === 'arrived')) {
+				const worked = (this.repairs[item.id] ?? 0) + seconds;
+				this.repairs = { ...this.repairs, [item.id]: worked };
+				if (worked >= UPKEEP.repairSeconds) {
+					this.setFixed(item.id);
+					this.say(`${getGameItem(item.key)!.name} is working again.`);
+				}
+			} else if (!coming.length && free.length) {
+				const away = (agent: BackendAgentFrame) => Math.hypot(agent.x - item.x, agent.z - item.z);
+				const nearest = free.reduce((best, agent) => (away(agent) < away(best) ? agent : best));
+				free.splice(free.indexOf(nearest), 1);
+				// they may have been let go in the meantime, then another one is sent
+				simulationAdapter.command('user.assignShop', { id: nearest.id, buildingId: item.id }).catch(() => {});
+			}
+		}
+	}
+
 	/** Visitors trickle in through the gate until the park is as busy as it deserves. */
 	private updateVisitors() {
 		if (!this.live || this.paused) return;
-		if (this.agents.length < this.wantedVisitors) {
+		const visitors = this.agents.filter((agent) => !isMechanic(agent));
+		if (visitors.length < this.wantedVisitors) {
 			this.send('user.add', {
 				id: `visitor-${Date.now().toString(36)}-${this.nextVisitor++}`,
 				x: PARK_SIZE_M / 2 - 1 + Math.random() * 2,
 				y: PARK_SIZE_M - 0.8
 			});
-		} else if (this.agents.length > this.wantedVisitors) {
-			const leaving = this.agents.find((agent) => agent.state !== 'arrived');
+		} else if (visitors.length > this.wantedVisitors) {
+			const leaving = visitors.find((agent) => agent.state !== 'arrived');
 			// they may have joined a line in the meantime, then the next one leaves
 			if (leaving) simulationAdapter.command('user.remove', { id: leaving.id }).catch(() => {});
 		}
@@ -296,7 +445,13 @@ class GameStore {
 	private save() {
 		this.changed = false;
 		try {
-			const park: SavedPark = { items: this.items, tiles: this.tiles, stats: this.stats, coins: this.coins };
+			const park: SavedPark = {
+				items: this.items,
+				tiles: this.tiles,
+				stats: this.stats,
+				coins: this.coins,
+				mechanics: this.mechanics
+			};
 			localStorage.setItem(SAVE_KEY, JSON.stringify(park));
 		} catch {
 			this.say('This browser won’t let the park be saved.');
@@ -489,6 +644,7 @@ class GameStore {
 		this.tiles = park.tiles;
 		this.stats = park.stats;
 		this.coins = park.coins;
+		this.mechanics = 0;
 		this.earnings = [];
 		this.incomePerMinute = 0;
 		this.paused = false;

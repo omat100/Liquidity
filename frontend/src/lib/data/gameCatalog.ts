@@ -2,7 +2,7 @@ import { ASSETS } from '#lib/data/assetMapping.js';
 import type { BuildingType, SizeDimensions } from '#lib/types/fair.js';
 import { DEFAULT_SIZE_DEFINITIONS } from '#lib/utils/units.js';
 
-export type GameCategory = 'rides' | 'stalls' | 'tents' | 'paths' | 'landscaping';
+export type GameCategory = 'rides' | 'stalls' | 'tents' | 'paths' | 'landscaping' | 'staff';
 /** ultraLarge is left out on purpose: the server treats it differently. */
 export type GameSize = 'small' | 'medium' | 'large';
 export type TileKind = 'path' | 'plaza';
@@ -60,12 +60,30 @@ export const GAME_ITEMS: GameItemDef[] = [
 	{ key: 'gaslamp', category: 'landscaping', name: 'Gas Lamp', blurb: 'Old-town winter feeling.', price: 18, url: ASSETS.lights.victorianGas.url, heightM: 3.6, roomM: 1, trunkM: 0.3 }
 ];
 
+/** Rides wear out and break down. Everything else always works. */
+export const UPKEEP = {
+	/** Condition lost per visitor served, in percent. */
+	wear: 2,
+	/** Above this condition a ride never breaks. */
+	safeAbove: 50,
+	/** Chance to break per visitor, just above 0 % condition. At 0 % it always breaks. */
+	breakChance: 0.3,
+	/** Parts of the ride's price. A service costs less when little is worn. */
+	serviceCost: 0.1,
+	repairCost: 0.25,
+	/** How long a mechanic works on a broken ride. */
+	repairSeconds: 8
+};
+
+export const MECHANICS = { max: 5, hirePrice: 100, wagePerMinute: 20 };
+
 export const GAME_CATEGORIES: Array<{ key: GameCategory; name: string; color: string; iconKey: string }> = [
 	{ key: 'rides', name: 'Build Ride', color: 'red', iconKey: 'ferris' },
 	{ key: 'stalls', name: 'Food & Stalls', color: 'orange', iconKey: 'games' },
 	{ key: 'tents', name: 'Tents & Stage', color: 'blue', iconKey: 'heater' },
 	{ key: 'paths', name: 'Paths', color: 'brown', iconKey: 'path' },
-	{ key: 'landscaping', name: 'Landscaping', color: 'green', iconKey: 'fir' }
+	{ key: 'landscaping', name: 'Landscaping', color: 'green', iconKey: 'fir' },
+	{ key: 'staff', name: 'Staff', color: 'purple', iconKey: 'mechanic' }
 ];
 
 const byKey = new Map(GAME_ITEMS.map((item) => [item.key, item]));

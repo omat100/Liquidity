@@ -159,6 +159,12 @@ namespace ai{
                     ++i;
                     continue;
                 }
+                if (person->isStaff()) {
+                    // stay to repair a closed building, otherwise walk on to the next one
+                    if (building->isOpen()) assignRandomShop(i, road);
+                    ++i;
+                    continue;
+                }
                 if (!building->canJoin(*person)) {
                     if (!building->hasSpace()) assignRandomShop(i, road);
                     ++i;

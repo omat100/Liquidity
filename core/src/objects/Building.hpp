@@ -18,6 +18,7 @@ namespace object {
             float width = 5.0f;
             float depth = 4.0f;
             int serving = 0;
+            bool open = true;
             size_t served = 0;
             float releaseTimer = randomDelay();
 
@@ -38,6 +39,8 @@ namespace object {
             float getWidth() const { return width; }
             float getDepth() const { return depth; }
             Size getSize() const { return bSize; }
+            bool isOpen() const { return open; }
+            void setOpen(bool newOpen);
             size_t getServed() const { return served; }
             bool isInside(const math::Vector2& position) const;
             math::Vector2 getEntrance() const;

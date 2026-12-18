@@ -22,6 +22,7 @@ namespace object {
             float speed = 1.5f;
             float side = 1.0f;
             bool squeezing = false;
+            bool staff = false;
             float stuckTimer = 0.0f;
             math::Vector2 stuckPosition{0.f, 0.f};
 
@@ -41,6 +42,8 @@ namespace object {
             bool isNearGoal() const { return state == State::Moving && math::distance(getPosition(), getGoal()) < 1.0f; }
             bool hasArrived() const { return state == State::Arrived; }
             Building* getTarget() const { return target; }
+            bool isStaff() const { return staff; }
+            void setStaff(bool newStaff) { staff = newStaff; }
             void setSpeed(float newSpeed) { speed = newSpeed; }
             void setId(const std::string& newId) { id = newId; }
             const std::string& getId() const { return id; }

@@ -25,9 +25,11 @@ bool object::Building::isInside(const math::Vector2& position) const {
     return std::fabs(offset.x) < width / 2.0f + margin && std::fabs(offset.y) < depth / 2.0f + margin;
 }
 bool object::Building::hasSpace() const {
+    if(!open) return false;
     return bSize == object::Size::ultraLarge || queuePeople.size() < static_cast<size_t>(maxLine);
 }
 bool object::Building::canJoin(const People& person) const {
+    if(!open) return false;
     if(bSize == object::Size::ultraLarge || queuePeople.empty()) return true;
     return hasSpace() && queuePeople.back()->getPosition().x + lineGap <= person.getPosition().x;
 }
@@ -81,6 +83,10 @@ void object::Building::update(float dt) {
             }
         }
     }
+}
+void object::Building::setOpen(bool newOpen) {
+    open = newOpen;
+    if(!open) releaseAll();
 }
 void object::Building::releaseAll() {
     serving = 0;

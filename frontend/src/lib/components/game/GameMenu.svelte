@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { fade, fly } from 'svelte/transition';
-	import { GAME_CATEGORIES, GAME_ITEMS, getGameItem, getItemFootprint, getItemVisitors } from '#lib/data/gameCatalog.js';
+	import { MECHANICS, GAME_CATEGORIES, GAME_ITEMS, getGameItem, getItemFootprint, getItemVisitors } from '#lib/data/gameCatalog.js';
 	import { gameStore } from '#lib/stores/gameStore.svelte.js';
 
 	const items = $derived(GAME_ITEMS.filter((item) => item.category === gameStore.category));
@@ -34,7 +34,38 @@
 	{/each}
 </nav>
 
-{#if category}
+{#if category?.key === 'staff'}
+	<section class="tray purple" aria-label="Staff" transition:fly={{ y: 220, duration: 220 }}>
+		<div class="item staff">
+			<strong>Mechanics</strong>
+			<span class="thumb">
+				{#if gameStore.pictures.mechanic}
+					<img src={gameStore.pictures.mechanic} alt="" draggable="false" />
+				{/if}
+			</span>
+			<span class="facts">
+				They repair rides that break down.<br />{MECHANICS.hirePrice} coins to hire, then {MECHANICS.wagePerMinute} a minute each
+			</span>
+			<span class="stepper">
+				<button
+					type="button"
+					aria-label="Let a mechanic go"
+					disabled={!gameStore.mechanics}
+					onclick={() => gameStore.letGo()}>−</button
+				>
+				<b data-stat="mechanics">{gameStore.mechanics} / {MECHANICS.max}</b>
+				<button
+					type="button"
+					class="hire"
+					class:poor={gameStore.coins < MECHANICS.hirePrice}
+					aria-label="Hire a mechanic"
+					disabled={gameStore.mechanics >= MECHANICS.max}
+					onclick={() => gameStore.hire()}>+</button
+				>
+			</span>
+		</div>
+	</section>
+{:else if category}
 	<section class="tray {category.color}" aria-label={category.name} transition:fly={{ y: 220, duration: 220 }}>
 		{#each items as item (item.key)}
 			{@const footprint = getItemFootprint(item, item.size ?? 'small')}
@@ -101,6 +132,12 @@
 		--light: #7dca4f;
 		--main: #4c9e2c;
 		--dark: #2d6617;
+	}
+
+	.purple {
+		--light: #b184e8;
+		--main: #8250c4;
+		--dark: #4f2b85;
 	}
 
 	.categories {
@@ -199,7 +236,41 @@
 		transition: transform 0.12s ease;
 	}
 
-	.item:hover {
+	.staff {
+		width: 216px;
+	}
+
+	.stepper {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		font-size: 18px;
+		white-space: nowrap;
+	}
+
+	.stepper button {
+		width: 38px;
+		height: 34px;
+		border-radius: 12px;
+		background: #e5533d;
+		box-shadow: 0 3px 0 #a5321f;
+		color: #fff;
+		font-size: 22px;
+		font-weight: 700;
+		line-height: 1;
+	}
+
+	.stepper .hire {
+		background: #3f9a3a;
+		box-shadow: 0 3px 0 #28682a;
+	}
+
+	.stepper .poor {
+		background: #b9a58a;
+		box-shadow: 0 3px 0 #8f7c62;
+	}
+
+	button.item:hover {
 		transform: translateY(-4px);
 	}
 
@@ -298,7 +369,7 @@
 		font-weight: 700;
 	}
 
-	@media (max-width: 900px), (max-height: 640px) {
+	@media (max-width: 900px), (max-height: 700px) {
 		.category {
 			width: 64px;
 			height: 60px;

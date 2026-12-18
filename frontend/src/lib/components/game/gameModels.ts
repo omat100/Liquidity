@@ -4,6 +4,9 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { ASSETS } from '#lib/data/assetMapping.js';
 import { getItemFootprint, type GameItemDef, type GameSize } from '#lib/data/gameCatalog.js';
 
+/** Bright enough to find the mechanics in a crowd. */
+export const MECHANIC_COAT = '#ffee1f';
+
 export type PathShape = 'straight' | 'corner' | 'tJunction' | 'crossroads' | 'plaza';
 
 /** Loaded once and kept, so reopening the Game tab is instant. */
@@ -480,6 +483,19 @@ export function bakeImages(
 		camera.right = camera.top = reach;
 		camera.updateProjectionMatrix();
 		pictures[def.key] = shoot(object, 220, 220, camera).toDataURL();
+	}
+	const poses = getVisitorPoses();
+	if (poses) {
+		const mechanic = new THREE.Group();
+		mechanic.add(
+			new THREE.Mesh(poses.idle.body, new THREE.MeshLambertMaterial({ vertexColors: true })),
+			new THREE.Mesh(poses.idle.coat, new THREE.MeshLambertMaterial({ vertexColors: true, color: MECHANIC_COAT }))
+		);
+		const { camera, seen } = portrait(mechanic, new THREE.Vector3(0.4, 0.3, 1), 1.04);
+		camera.left = camera.bottom = -seen.y;
+		camera.right = camera.top = seen.y;
+		camera.updateProjectionMatrix();
+		pictures.mechanic = shoot(mechanic, 220, 220, camera).toDataURL();
 	}
 	return { images: bakedImages, pictures };
 }

@@ -9,6 +9,15 @@
 	const stats = $derived((item && gameStore.stats[item.id]) ?? { served: 0, earned: 0 });
 	const line = $derived((item && gameStore.lines[item.id]) ?? 0);
 	const LINE_ROOM = 9;
+	const isRide = $derived(def?.buildingType === 'Ride');
+	const condition = $derived(item ? Math.round(gameStore.getCondition(item.id)) : 100);
+	const broken = $derived(!!item && gameStore.isBroken(item.id));
+	const fixPrice = $derived(item && isRide ? gameStore.fixPrice(item) : 0);
+	const repairStatus = $derived.by(() => {
+		if (!item || !broken) return '';
+		if (gameStore.repairs[item.id]) return 'Broken down. A mechanic is repairing it.';
+		return gameStore.mechanics ? 'Broken down. A mechanic will come.' : 'Broken down. There is no mechanic to repair it.';
+	});
 </script>
 
 {#if item && def}
@@ -33,6 +42,14 @@
 					<span class="meter"><i style="width:{Math.min(100, (line / LINE_ROOM) * 100)}%"></i></span>
 					<b data-stat="line">{line}</b>
 				</div>
+				{#if isRide}
+					<div class="line">
+						<span>Condition</span>
+						<span class="meter condition" class:low={condition < 50}><i style="width:{condition}%"></i></span>
+						<b data-stat="condition">{condition}%</b>
+					</div>
+					{#if broken}<p class="broken" role="status">{repairStatus}</p>{/if}
+				{/if}
 				<dl>
 					<div><dt>Visitors served</dt><dd data-stat="served">{stats.served.toLocaleString('en-US')}</dd></div>
 					<div><dt>Coins earned</dt><dd data-stat="earned">{stats.earned.toLocaleString('en-US')}</dd></div>
@@ -42,6 +59,18 @@
 
 			<div class="buttons">
 				<button type="button" class="move" onclick={() => gameStore.startMoving(item)}>Move</button>
+				{#if isRide}
+					<button
+						type="button"
+						class="upgrade"
+						class:poor={gameStore.coins < fixPrice || !fixPrice}
+						disabled={!fixPrice}
+						onclick={() => gameStore.fix(item)}
+					>
+						{broken ? 'Repair now' : 'Service'}
+						{#if fixPrice}<small>{fixPrice}</small>{/if}
+					</button>
+				{/if}
 				{#if upgrade}
 					<button
 						type="button"
@@ -160,6 +189,23 @@
 		transition: width 0.3s ease;
 	}
 
+	.meter.condition i {
+		background: linear-gradient(#7dca4f, #4c9e2c);
+	}
+
+	.meter.condition.low i {
+		background: linear-gradient(#f4695a, #d93a33);
+	}
+
+	.broken {
+		margin: 0;
+		padding: 7px 12px;
+		border-radius: 12px;
+		background: #ffe3de;
+		color: #7c2416;
+		font-size: 15px;
+	}
+
 	dl {
 		margin: 0;
 		display: grid;
@@ -184,8 +230,8 @@
 	}
 
 	.buttons button {
-		flex: 1;
-		padding: 8px 4px;
+		flex: 1 1 auto;
+		padding: 8px 6px;
 		border-radius: 14px;
 		color: #fff;
 		font-size: 16px;

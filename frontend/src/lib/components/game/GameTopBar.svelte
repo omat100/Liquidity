@@ -23,10 +23,10 @@
 			<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7" r="4.5" /><path d="M3.5 21c0-5 3.8-8 8.5-8s8.5 3 8.5 8z" /></svg>
 			<b data-stat="visitors">{gameStore.visitors.toLocaleString('en-US')}</b> Visitors
 		</span>
-		<span class="stat" title="Coins, and what visitors paid in the last minute">
+		<span class="stat" title="Coins, and what visitors paid in the last minute after wages">
 			<i class="coin"></i>
 			<b data-stat="coins">{gameStore.coins.toLocaleString('en-US')}</b>
-			<span class="income">+{gameStore.incomePerMinute.toLocaleString('en-US')} / min</span>
+			<span class="income" class:loss={gameStore.incomePerMinute < 0}>{gameStore.incomePerMinute < 0 ? '−' : '+'}{Math.abs(gameStore.incomePerMinute).toLocaleString('en-US')} / min</span>
 		</span>
 	</div>
 
@@ -151,6 +151,10 @@
 	.income {
 		color: #c9ffb0;
 		font-size: 15px;
+	}
+
+	.income.loss {
+		color: #ffc2b5;
 	}
 
 	.actions {
