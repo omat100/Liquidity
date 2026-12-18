@@ -1,16 +1,4 @@
-10:29:08 pm [vite] (client) [console.warn] THREE.PropertyBinding: No target node found for track: RightHandIndex2.quaternion.
-10:29:08 pm [vite] (client) [console.warn] THREE.PropertyBinding: No target node found for track: RightHandIndex3.quaternion.
-10:29:08 pm [vite] (client) [console.warn] THREE.PropertyBinding: No target node found for track: RightHandMiddle1.quaternion.
-10:29:08 pm [vite] (client) [console.warn] THREE.PropertyBinding: No target node found for track: RightHandMiddle2.quaternion.
-10:29:08 pm [vite] (client) [console.warn] THREE.PropertyBinding: No target node found for track: RightHandMiddle3.quaternion.
-10:29:08 pm [vite] (client) [console.warn] THREE.PropertyBinding: No target node found for track: RightHandRing1.quaternion.
-10:29:08 pm [vite] (client) [console.warn] THREE.PropertyBinding: No target node found for track: RightHandRing2.quaternion.
-10:29:08 pm [vite] (client) [console.warn] THREE.PropertyBinding: No target node found for track: RightHandRing3.quaternion.
-10:29:08 pm [vite] (client) [console.warn] THREE.PropertyBinding: No target node found for track: RightHandPinky1.quaternion.
-10:29:08 pm [vite] (client) [console.warn] THREE.PropertyBinding: No target node found for track: RightHandPinky2.quaternion.
-10:29:08 pm [vite] (client) [console.warn] THREE.PropertyBinding: No target node found for track: RightHandPinky3.quaternion.
-10:29:08 pm [vite] (client) [console.warn] THREE.PropertyBinding: No target node found for track: LeftUpLeg.quaternion.
-10:29:08 pm [vite] (client) [console.warn] THREE.PropertyBinding: No target node found for track: LeftLeg.quaternion.
+
 10:29:08 pm [vite] (client) [console.warn] THREE.PropertyBinding: No target node found for track: LeftFoot.quaternion.
 10:29:08 pm [vite] (client) [console.warn] THREE.PropertyBinding: No target node found for track: LeftToeBase.quaternion.
 10:29:08 pm [vite] (client) [console.warn] THREE.PropertyBinding: No target node found for track: RightUpLeg.quaternion.
