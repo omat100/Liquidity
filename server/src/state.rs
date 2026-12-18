@@ -1,18 +1,21 @@
 use crate::{
-    models::{member::Role, session::Session},
+    engine::Engine,
+    models::{member::Role, session::SessionStatus},
     services::{
         member_services::MemberService, permission_service::PermissionService,
         session_service::SessionService,
     },
 };
-use std::sync::Arc;
-use tokio::sync::RwLock;
+use std::{collections::HashMap, sync::Arc};
+use tokio::sync::{RwLock, broadcast};
 use uuid::Uuid;
 
 pub struct AppState {
     pub sessions: SessionService,
     pub members: MemberService,
     pub permissions: PermissionService,
+    pub rooms: HashMap<Uuid, broadcast::Sender<String>>, // session id -> live channel of its players
+    pub engines: HashMap<Uuid, Engine>,                  // session id -> its running simulation
 }
 
 impl AppState {
@@ -21,6 +24,8 @@ impl AppState {
             sessions: SessionService::new(),
             members: MemberService::new(),
             permissions: PermissionService::new(),
+            rooms: HashMap::new(),
+            engines: HashMap::new(),
         }
     }
     pub fn add_member(
@@ -33,6 +38,9 @@ impl AppState {
             .sessions
             .get_session(session_id)
             .ok_or("No Session Found")?;
+        if session.status == SessionStatus::Closed {
+            return Err("Session has ended".to_string());
+        }
         if self.members.get_member_count(session_id) >= session.max_players {
             return Err("Session is full".to_string());
         }
@@ -45,7 +53,15 @@ impl AppState {
     pub fn create_session(&mut self, user_id: String, name: String) -> Result<Uuid, String> {
         let session_id = self.sessions.create_session(user_id.clone(), name);
         self.add_member(session_id, user_id, Role::Owner)?;
+        self.rooms.insert(session_id, broadcast::channel(256).0);
         Ok(session_id)
+    }
+
+    // send a message to everyone connected to the session
+    pub fn broadcast(&self, session_id: Uuid, message: serde_json::Value) {
+        if let Some(room) = self.rooms.get(&session_id) {
+            let _ = room.send(message.to_string());
+        }
     }
     pub fn start_session(&mut self, session_id: Uuid, member_id: Uuid) -> Result<(), String> {
         // let member = self
@@ -111,3 +127,39 @@ impl AppState {
 }
 
 pub type SharedState = Arc<RwLock<AppState>>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn creator_is_owner_and_users_join_once() {
+        let mut state = AppState::new();
+        let session_id = state.create_session("a".to_string(), "park".to_string()).unwrap();
+        let owner = state.members.get_member_by_user(session_id, "a").unwrap().clone();
+        assert_eq!(owner.role, Role::Owner);
+        assert!(state.rooms.contains_key(&session_id));
+
+        let b = state.add_member(session_id, "b".to_string(), Role::Viewer).unwrap();
+        assert!(state.add_member(session_id, "b".to_string(), Role::Viewer).is_err());
+        assert!(!state.permissions.can_edit(&state.members, session_id, b));
+        assert!(state.change_role(session_id, owner.member_id, b, Role::Editor).is_ok());
+        assert!(state.permissions.can_edit(&state.members, session_id, b));
+        assert!(state.start_session(session_id, b).is_err());
+    }
+
+    #[test]
+    fn full_and_ended_sessions_refuse_players() {
+        let mut state = AppState::new();
+        let session_id = state.create_session("a".to_string(), "park".to_string()).unwrap();
+        for i in 1..8 {
+            state.add_member(session_id, i.to_string(), Role::Editor).unwrap();
+        }
+        assert!(state.add_member(session_id, "late".to_string(), Role::Editor).is_err());
+
+        let other = state.create_session("a".to_string(), "park 2".to_string()).unwrap();
+        let owner = state.members.get_member_by_user(other, "a").unwrap().member_id;
+        state.end_session(other, owner).unwrap();
+        assert!(state.add_member(other, "b".to_string(), Role::Editor).is_err());
+    }
+}
