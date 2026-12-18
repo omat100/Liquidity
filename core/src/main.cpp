@@ -16,6 +16,8 @@ int main(int argc, char** argv) {
         const unsigned long parsed = std::strtoul(envPort, nullptr, 10);
         if (parsed > 0 && parsed <= 65535) port = static_cast<std::uint16_t>(parsed);
     }
+    std::string host = "0.0.0.0";
+    if (const char* envHost = std::getenv("MARKETTWIN_WS_HOST")) host = envHost;
     for (int i = 1; i < argc; ++i) {
         if (std::string(argv[i]) == "--tick-ms" && i + 1 < argc) {
             const unsigned parsed = static_cast<unsigned>(std::strtoul(argv[++i], nullptr, 10));
@@ -23,7 +25,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    networking::WebSocketServer server(port, tickMs);
+    networking::WebSocketServer server(port, tickMs, host);
     server.run();
     return 0;
 }

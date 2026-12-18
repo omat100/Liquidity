@@ -37,6 +37,7 @@ pub async fn start(
     let bin = std::env::var("ENGINE_BIN").unwrap_or("../core/build/WinterHacks".to_string());
     let child = Command::new(&bin)
         .env("MARKETTWIN_WS_PORT", port.to_string())
+        .env("MARKETTWIN_WS_HOST", "127.0.0.1") // only reachable through this server
         .stdout(std::process::Stdio::null())
         .kill_on_drop(true)
         .spawn()
