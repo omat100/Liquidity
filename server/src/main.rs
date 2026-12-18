@@ -1,4 +1,6 @@
+mod handlers;
 mod models;
+mod routes;
 mod server;
 mod services;
 mod state;
