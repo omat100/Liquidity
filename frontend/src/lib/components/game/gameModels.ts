@@ -6,6 +6,7 @@ import { getItemFootprint, type GameItemDef, type GameSize } from '#lib/data/gam
 
 /** Bright enough to find the mechanics in a crowd. */
 export const MECHANIC_COAT = '#ffee1f';
+export const ZONE_COLORS = { noEntry: '#ef5350', staffOnly: '#f2b632', free: '#4caf7d' } as const;
 
 export type PathShape = 'straight' | 'corner' | 'tJunction' | 'crossroads' | 'plaza';
 
@@ -505,6 +506,12 @@ export function bakeImages(
 		let object: THREE.Object3D;
 		let direction = new THREE.Vector3(0.6, 0.5, 1);
 		if (def.tile === 'gate') object = createGate(null);
+		else if (def.tile === 'noEntry' || def.tile === 'staffOnly' || def.tile === 'free') {
+			// a zone is a coloured square on the snow
+			object = new THREE.Mesh(new THREE.BoxGeometry(4, 0.3, 4),
+				new THREE.MeshLambertMaterial({ color: ZONE_COLORS[def.tile] }));
+			direction = new THREE.Vector3(0.7, 1, 1);
+		}
 		else if (def.tile) {
 			object = getModel(def.url) ?? new THREE.Group();
 			direction = new THREE.Vector3(0.7, 1, 1);

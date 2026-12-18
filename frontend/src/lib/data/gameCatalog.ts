@@ -6,6 +6,8 @@ export type GameCategory = 'rides' | 'stalls' | 'tents' | 'paths' | 'landscaping
 /** ultraLarge is left out on purpose: the server treats it differently. */
 export type GameSize = 'small' | 'medium' | 'large';
 export type TileKind = 'path' | 'plaza' | 'gate';
+/** Who may walk on a tile: No Entry is for nobody, Staff Only for mechanics. */
+export type ZoneKind = 'noEntry' | 'staffOnly';
 
 export interface GameItemDef {
 	key: string;
@@ -31,7 +33,7 @@ export interface GameItemDef {
 	roomM?: number;
 	trunkM?: number;
 	/** Painted on the ground grid instead of placed. */
-	tile?: TileKind | 'erase';
+	tile?: TileKind | ZoneKind | 'free' | 'erase';
 }
 
 const stalls = ASSETS.buildings.stalls;
@@ -52,6 +54,9 @@ export const GAME_ITEMS: GameItemDef[] = [
 	{ key: 'path', category: 'paths', name: 'Path', blurb: 'Drag to draw. Corners fit themselves.', price: 5, url: ASSETS.paths.straight.url, tile: 'path' },
 	{ key: 'plaza', category: 'paths', name: 'Plaza', blurb: 'A paved square to meet at.', price: 10, url: ASSETS.paths.plaza.url, tile: 'plaza' },
 	{ key: 'gate', category: 'paths', name: 'Gate', blurb: 'Another way in and out. Goes on the fence.', price: 150, url: null, tile: 'gate' },
+	{ key: 'noEntry', category: 'paths', name: 'No Entry', blurb: 'Nobody walks here. Drag to paint.', price: 5, url: null, tile: 'noEntry' },
+	{ key: 'staffOnly', category: 'paths', name: 'Staff Only', blurb: 'Only mechanics walk here.', price: 5, url: null, tile: 'staffOnly' },
+	{ key: 'free', category: 'paths', name: 'Free', blurb: 'Opens a zone to everyone again, half its price back.', price: 0, url: null, tile: 'free' },
 	{ key: 'erase', category: 'paths', name: 'Remove', blurb: 'Dig up tiles for half their price.', price: 0, url: null, tile: 'erase' },
 
 	{ key: 'fir', category: 'landscaping', name: 'Little Fir', blurb: 'Small, round and snowy.', price: 10, url: ASSETS.trees.smallWinterFir.url, heightM: 3.2, roomM: 1.8, trunkM: 0.6 },

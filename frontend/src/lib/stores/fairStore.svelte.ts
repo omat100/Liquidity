@@ -29,14 +29,17 @@ import { fillUnassignedAsOpenArea } from '#lib/utils/zones.js';
 
 export type EditDialogType = 'none' | 'add_stall' | 'add_path_area' | 'edit_asset_setting';
 
+export type AreaKind = 'free' | 'staffOnly' | 'noEntry';
+type MovementArea = { id: string; x: number; z: number; widthM: number; lengthM: number; kind: AreaKind };
+
 export class FairStore {
 	visitorCount = $state(80);
 	showHeatmap = $state(false);
 	simSettingsOpen = $state(false);
-	areaPreview = $state<Array<{ id: string; x: number; z: number; widthM: number; lengthM: number; restricted: boolean }> | null>(null);
-	areaSettings = $state<Record<string, Array<{ id: string; x: number; z: number; widthM: number; lengthM: number; restricted: boolean }>>>({});
+	areaPreview = $state<MovementArea[] | null>(null);
+	areaSettings = $state<Record<string, MovementArea[]>>({});
 
-	setSimulationAreas(areas: Array<{ id: string; x: number; z: number; widthM: number; lengthM: number; restricted: boolean }>) {
+	setSimulationAreas(areas: MovementArea[]) {
 		this.areaSettings = { ...this.areaSettings, [this.activeLayoutId]: areas };
 	}
 
@@ -605,8 +608,9 @@ export class FairStore {
 		const payload = serializeLayoutForBackend(this.activeLayout, this.sizeDefaults);
 		payload.visitorCount = this.visitorCount;
 		const areas = this.areaSettings[this.activeLayoutId] ?? [];
-		payload.restrictedAreas = areas.filter(a => a.restricted);
-		payload.allowedAreas = areas.filter(a => !a.restricted);
+		payload.restrictedAreas = areas.filter(a => a.kind === 'noEntry');
+		payload.staffOnlyAreas = areas.filter(a => a.kind === 'staffOnly');
+		payload.allowedAreas = areas.filter(a => a.kind === 'free');
 		this.simState = await simulationAdapter.start(payload);
 	}
 

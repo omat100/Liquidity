@@ -14,6 +14,7 @@
 		getVisitorPoses,
 		loadModels,
 		MECHANIC_COAT,
+		ZONE_COLORS,
 		type BakedImages,
 		type ItemModel,
 		type PathShape
@@ -37,11 +38,12 @@
 	const plantsGroup = new THREE.Group();
 	const tilesGroup = new THREE.Group();
 	const fenceGroup = new THREE.Group();
+	const zonesGroup = new THREE.Group();
 	const fenceWood = new THREE.MeshLambertMaterial({ color: '#8a5f3c' });
 	const fenceSnow = new THREE.MeshLambertMaterial({ color: '#ffffff' });
 	const ghostGroup = new THREE.Group();
 	const crowdGroup = new THREE.Group();
-	scene.add(itemsGroup, plantsGroup, tilesGroup, fenceGroup, ghostGroup, crowdGroup);
+	scene.add(itemsGroup, plantsGroup, tilesGroup, zonesGroup, fenceGroup, ghostGroup, crowdGroup);
 
 	/** time only runs while the ride does */
 	const built = new Map<string, { item: ParkItem; model: ItemModel; time: number }>();
@@ -72,6 +74,10 @@
 			rebuildTiles(tiles);
 			rebuildFence(tiles);
 		}
+	});
+	$effect(() => {
+		const { zones } = gameStore;
+		if (ready) rebuildZones(zones);
 	});
 	$effect(() => {
 		const { placing, items, tiles, coins } = gameStore;
@@ -144,6 +150,28 @@
 
 	const tileMaterials = new Map<PathShape, THREE.Material>();
 	const tilePlane = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+
+	// a zone is a tinted square with a border, red for No Entry and yellow for Staff Only
+	const zoneFill = new THREE.PlaneGeometry(TILE_M, TILE_M).rotateX(-Math.PI / 2);
+	const zoneEdge = new THREE.EdgesGeometry(new THREE.PlaneGeometry(TILE_M - 0.2, TILE_M - 0.2).rotateX(-Math.PI / 2));
+	const zoneMaterials = Object.fromEntries(Object.entries(ZONE_COLORS).map(([kind, color]) => [kind, {
+		fill: new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.3, depthWrite: false }),
+		edge: new THREE.LineBasicMaterial({ color })
+	}]));
+	function rebuildZones(zones: typeof gameStore.zones) {
+		zonesGroup.clear();
+		for (const [tile, kind] of Object.entries(zones)) {
+			const [cx, cz] = tile.split(',').map(Number);
+			const { fill, edge } = zoneMaterials[kind];
+			const square = new THREE.Mesh(zoneFill, fill);
+			const border = new THREE.LineSegments(zoneEdge, edge);
+			square.renderOrder = 3;
+			for (const part of [square, border]) {
+				part.position.set((cx + 0.5) * TILE_M - HALF, 0.09, (cz + 0.5) * TILE_M - HALF);
+				zonesGroup.add(part);
+			}
+		}
+	}
 
 	function rebuildTiles(tiles: typeof gameStore.tiles) {
 		emptyGroup(tilesGroup);
