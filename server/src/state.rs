@@ -1,6 +1,6 @@
 use crate::services::{
-    member_services::MemberService, permission_services::PermissionService,
-    session_services::SessionService,
+    member_services::MemberService, permission_service::PermissionService,
+    session_service::SessionService,
 };
 
 pub struct AppState {
