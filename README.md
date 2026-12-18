@@ -30,6 +30,8 @@ Liquidity/
 │   │       └── types/        # TypeScript definitions
 └── README.md
 ```
+### How the crowd is managed
+<img width="2142" height="975" alt="image" src="https://github.com/user-attachments/assets/db949f87-9911-4f40-b750-25422daf2528" />
 
 ## Installation Instructions
 
