@@ -1602,6 +1602,7 @@
 		controls = new OrbitControls(camera, renderer.domElement);
 		controls.enableDamping = true;
 		controls.dampingFactor = 0.08;
+		controls.screenSpacePanning = false;
 		controls.maxPolarAngle = Math.PI * 0.47;
 		controls.minDistance = 12;
 		controls.maxDistance = 190;
