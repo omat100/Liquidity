@@ -1675,7 +1675,17 @@
 			const elapsed = (now - startTime) / 1000;
 			lastTime = now;
 
-			controls?.update();
+			if (controls && camera) {
+				controls.update();
+				if (controls.target.y < 0) {
+					const dy = -controls.target.y;
+					controls.target.y = 0;
+					camera.position.y += dy;
+				}
+				if (camera.position.y < 0.8) {
+					camera.position.y = 0.8;
+				}
+			}
 
 			for (let i = 0; i < heaterLights.length; i++) {
 				heaterLights[i].intensity = 20 + Math.sin(elapsed * 3.5 + i) * 4;
