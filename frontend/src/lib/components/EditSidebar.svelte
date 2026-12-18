@@ -4,7 +4,8 @@
 	import ZoneToolbar from '#lib/components/ZoneToolbar.svelte';
 	import { fairStore } from '#lib/stores/fairStore.svelte.js';
 	import type { Size } from '#lib/types/fair.js';
-	import { SIZE_OPTIONS, formatDimensions, isUltraLargeDisallowed } from '#lib/utils/units.js';
+	import { SIZE_OPTIONS, formatDimensions, getBuildingFootprint, isUltraLargeDisallowed } from '#lib/utils/units.js';
+	import { getGameItem } from '#lib/data/gameCatalog.js';
 
 	const dialogTitle = $derived(
 		fairStore.activeEditDialog === 'add_stall'
@@ -49,7 +50,8 @@
 
 			{#if (fairStore.isOrganizingLayout || fairStore.activeEditDialog === 'add_stall') && fairStore.selectedBuilding}
 				{@const sel = fairStore.selectedBuilding}
-				{@const selFp = fairStore.sizeDefaults[sel.size]}
+				{@const selFp = getBuildingFootprint(sel, fairStore.sizeDefaults)}
+				{@const catalogItem = sel.catalogKey ? getGameItem(sel.catalogKey) : null}
 				{@const selWarn = isUltraLargeDisallowed(sel)}
 				<div class="selected-box">
 					<div class="sec-head">
@@ -69,6 +71,7 @@
 						/>
 					</label>
 
+					{#if !catalogItem || catalogItem.upgradable}
 					<label class="field-row">
 						<span>Size ({formatDimensions(selFp.widthM, selFp.depthM, fairStore.unit, 1)})</span>
 						<select
@@ -78,11 +81,12 @@
 									size: (e.currentTarget as HTMLSelectElement).value as Size
 								})}
 						>
-							{#each SIZE_OPTIONS as opt}
+							{#each SIZE_OPTIONS.filter(opt => !catalogItem || opt.value !== 'ultraLarge') as opt}
 								<option value={opt.value}>{opt.value}</option>
 							{/each}
 						</select>
 					</label>
+					{/if}
 
 					{#if sel.buildingType === 'HeaterTent' && sel.size === 'ultraLarge'}
 						<label class="sit-check">
@@ -124,8 +128,8 @@
 		class:active={fairStore.activeEditDialog === 'add_stall'}
 		onclick={() => fairStore.toggleEditDialog('add_stall')}
 	>
-		<span class="btn-title">Add Stall</span>
-		<span class="btn-sub">Open palette &amp; drag assets</span>
+		<span class="btn-title">Add Assets</span>
+		<span class="btn-sub">Place rides, stalls, gates &amp; scenery</span>
 	</button>
 
 	{#if fairStore.isOrganizingLayout}

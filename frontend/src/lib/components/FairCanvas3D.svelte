@@ -5,12 +5,11 @@
 	import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 	import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 	import { fairStore } from '#lib/stores/fairStore.svelte.js';
-	import { loadModels, getVisitorPoses, getGameSnowCanvas } from './game/gameModels.js';
+	import { loadModels, createItemModel, getVisitorPoses } from './game/gameModels.js';
+	import { createFairGround } from './fairGround.js';
+	import { GAME_ITEMS, getGameItem, getItemFootprint, type GameSize } from '#lib/data/gameCatalog.js';
 	import {
 		ASSETS,
-		DECORATION_LAMP_DEFS,
-		DECORATION_TREE_DEFS,
-		RIDE_DEFS,
 		getStallAssetDef
 	} from '#lib/data/assetMapping.js';
 	import type {
@@ -128,6 +127,7 @@
 	let snowPoints: THREE.Points | null = null;
 
 	let buildingMeshes: THREE.Object3D[] = [];
+	let catalogAnimations: Array<(time: number) => void> = [];
 	let disposableTextures: THREE.Texture[] = [];
 	let heaterLights: THREE.PointLight[] = [];
 	let spotBeams: THREE.Mesh[] = [];
@@ -645,315 +645,14 @@
 		const l = layout.lengthM;
 		const halfW = w / 2;
 		const halfL = l / 2;
-		const token = ++assetLoadToken;
-
-		// The same baked snow texture and repeat scale as Game mode.
-		const outerGeo = new THREE.PlaneGeometry(w + 120, l + 120);
-		outerGeo.rotateX(-Math.PI / 2);
-		const outer = new THREE.Mesh(
-			outerGeo,
-			new THREE.MeshLambertMaterial()
-		);
-		outer.position.y = -0.08;
-		const snowMap = new THREE.CanvasTexture(getGameSnowCanvas());
-		snowMap.colorSpace = THREE.SRGBColorSpace;
-		snowMap.anisotropy = 8;
-		snowMap.wrapS = snowMap.wrapT = THREE.RepeatWrapping;
-		snowMap.repeat.set((w + 120) / 30, (l + 120) / 30);
-		outer.material.map = snowMap;
-		worldGroup.add(outer);
-
-		// Crisp metric grid lines inside layout bounds
-		const pts: number[] = [];
-		for (let x = 0; x <= w; x += 2) {
-			pts.push(x - halfW, 0.01, -halfL, x - halfW, 0.01, halfL);
-		}
-		for (let z = 0; z <= l; z += 2) {
-			pts.push(-halfW, 0.01, z - halfL, halfW, 0.01, z - halfL);
-		}
-		const gridGeo = new THREE.BufferGeometry();
-		gridGeo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
-		worldGroup.add(
-			new THREE.LineSegments(
-				gridGeo,
-				new THREE.LineBasicMaterial({ color: '#334155', transparent: true, opacity: 0.42 })
-			)
-		);
-
-		// Perimeter border frame
-		const borderMat = new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.5 });
-		const edges: Array<[number, number, number, number, number, number]> = [
-			[w + 0.4, 0.45, 0.3, 0, 0.22, -halfL],
-			[w + 0.4, 0.45, 0.3, 0, 0.22, halfL],
-			[0.3, 0.45, l, -halfW, 0.22, 0],
-			[0.3, 0.45, l, halfW, 0.22, 0]
-		];
-		for (const [bw, bh, bd, bx, by, bz] of edges) {
-			const m = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, bd), borderMat);
-			m.position.set(bx, by, bz);
-			worldGroup.add(m);
-		}
-
-		// Mapped decorations/rides/humans (scene dressing; not buildings/paths).
-		void rebuildDecorations(token);
-	}
-
-	function hashString(s: string): number {
-		let h = 0;
-		for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
-		return Math.abs(h);
-	}
-
-	function canPlaceDecoration(
-		x: number,
-		z: number,
-		radius: number,
-		layoutW: number,
-		layoutL: number,
-		buildings: PlacedBuilding[],
-		sizeDefaults: SizeDefaults,
-		extraBlocked: Array<{ x: number; z: number; r: number }>
-	): boolean {
-		// keep inside layout bounds with a small margin
-		if (x < radius || z < radius || x > layoutW - radius || z > layoutL - radius) return false;
-		for (const b of buildings) {
-			const fp = getBuildingFootprint(b, sizeDefaults);
-			const hw = fp.widthM / 2 + radius + 0.4;
-			const hd = fp.depthM / 2 + radius + 0.4;
-			if (Math.abs(x - b.x) < hw && Math.abs(z - b.z) < hd) return false;
-		}
-		// keep clear of path centerlines (simple distance check)
-		for (const p of fairStore.activeLayout.paths) {
-			const dx = p.x2 - p.x1;
-			const dz = p.z2 - p.z1;
-			const len2 = dx * dx + dz * dz || 1;
-			const t = Math.max(0, Math.min(1, ((x - p.x1) * dx + (z - p.z1) * dz) / len2));
-			const px = p.x1 + t * dx;
-			const pz = p.z1 + t * dz;
-			const dist = Math.hypot(x - px, z - pz);
-			if (dist < (p.widthM / 2 + radius + 0.3)) return false;
-		}
-		for (const b of extraBlocked) {
-			if (Math.hypot(x - b.x, z - b.z) < radius + b.r + 0.3) return false;
-		}
-		return true;
-	}
-
-	async function rebuildDecorations(token: number) {
-		if (!worldGroup || !scene) return;
-		// token is provided by caller; caller should bump assetLoadToken to invalidate prior runs.
-		// Remove previous decoration group
-		const prev = worldGroup.getObjectByName('decorations');
-		if (prev) {
-			worldGroup.remove(prev);
-			prev.traverse((obj) => {
-				const mesh = obj as THREE.Mesh;
-				mesh.geometry?.dispose?.();
-				const mat = mesh.material as any;
-				if (Array.isArray(mat)) mat.forEach((m: any) => m.dispose?.());
-				else mat?.dispose?.();
-			});
-		}
-		disposeMixers();
-
-		const layout = fairStore.activeLayout;
-		const w = layout.widthM;
-		const l = layout.lengthM;
-		const halfW = w / 2;
-		const halfL = l / 2;
-		const sizeDefaults = fairStore.sizeDefaults;
-		const decoGroup = new THREE.Group();
-		decoGroup.name = 'decorations';
-		worldGroup.add(decoGroup);
-
-		const placed: Array<{ x: number; z: number; r: number }> = [];
-
-		const addModel = async (
-			def: { url: string | null; role: string; category: string },
-			x: number,
-			z: number,
-			targetW: number,
-			targetD: number,
-			targetH?: number,
-			yaw = 0,
-			opts?: { tagBuildingId?: string; animate?: boolean; kind?: string }
-		) => {
-			if (!def.url) return null;
-			const template = await ensureModelTemplate(def.url);
-			if (!template || token !== assetLoadToken || !worldGroup) return null;
-			const model = fitModelToFootprint(template, targetW, targetD, targetH);
-			model.position.x += x - halfW;
-			model.position.z += z - halfL;
-			model.rotation.y = yaw;
-			model.name = `${def.category}:${def.role}`;
-			model.userData = { ...model.userData, assetRole: def.role, assetCategory: def.category };
-			if (opts?.tagBuildingId) {
-				// Don't tag as buildingId for picking unless intended; decorations shouldn't be selectable as buildings.
-				model.userData.linkedBuildingId = opts.tagBuildingId;
-			}
-			decoGroup.add(model);
-			if (opts?.animate) attachLocomotion(model);
-			return model;
-		};
-
-		// Reserve a visible spot for the game-style Ferris wheel before placing trees.
-		const wheelSpots: Array<{ x: number; z: number }> = [];
-		for (let x = 4.5; x <= w - 4.5; x += 1.5)
-			for (let z = 4.5; z <= l - 4.5; z += 1.5) wheelSpots.push({ x, z });
-		wheelSpots.sort((a,b) =>
-			Math.hypot(a.x-w*.5, a.z-l*.28) - Math.hypot(b.x-w*.5, b.z-l*.28));
-		let wheelRadius = 4.5;
-		let wheelSpot = wheelSpots.find(p => canPlaceDecoration(p.x, p.z, wheelRadius, w, l, layout.buildings, sizeDefaults, placed));
-		if (!wheelSpot) {
-			wheelRadius = 2.5;
-			wheelSpot = wheelSpots.find(p => canPlaceDecoration(p.x, p.z, wheelRadius, w, l, layout.buildings, sizeDefaults, placed));
-		}
-		if (wheelSpot) {
-			await addModel(RIDE_DEFS[0], wheelSpot.x, wheelSpot.z, wheelRadius*1.7, wheelRadius*1.7, wheelRadius*2, 0);
-			placed.push({ ...wheelSpot, r: wheelRadius });
-		}
-
-		// --- Trees (decorations) around perimeter and corners ---
-		const treeDefs = DECORATION_TREE_DEFS;
-		const treeSlots: Array<{ x: number; z: number }> = [];
-		const margin = 1.6;
-		const step = 4.5;
-		for (let x = margin; x <= w - margin; x += step) {
-			treeSlots.push({ x, z: margin });
-			treeSlots.push({ x, z: l - margin });
-		}
-		for (let z = margin + step; z <= l - margin - step; z += step) {
-			treeSlots.push({ x: margin, z });
-			treeSlots.push({ x: w - margin, z });
-		}
-		// A few interior clusters in empty corners
-		treeSlots.push({ x: w * 0.15, z: l * 0.15 }, { x: w * 0.85, z: l * 0.15 }, { x: w * 0.15, z: l * 0.85 }, { x: w * 0.85, z: l * 0.85 });
-
-		for (let i = 0; i < treeSlots.length; i++) {
-			const slot = treeSlots[i];
-			const def = treeDefs[hashString(`${layout.id}-tree-${i}`) % treeDefs.length];
-			const r = def.role === 'WinterFir' ? 1.0 : 1.4;
-			if (!canPlaceDecoration(slot.x, slot.z, r, w, l, layout.buildings, sizeDefaults, placed)) continue;
-			const targetH = def.role === 'WinterFir' ? 3.2 : def.role === 'WinterOak' ? 4.2 : 4.8;
-			const tw = def.role === 'WinterFir' ? 1.8 : 2.6;
-			await addModel(def, slot.x, slot.z, tw, tw, targetH, (hashString(`r${i}`) % 628) / 100);
-			placed.push({ x: slot.x, z: slot.z, r });
-		}
-
-		// --- Lamps (decorations) along paths and near entrances ---
-		const lampDefs = DECORATION_LAMP_DEFS;
-		let lampIdx = 0;
-		for (const p of layout.paths) {
-			const dx = p.x2 - p.x1;
-			const dz = p.z2 - p.z1;
-			const len = Math.hypot(dx, dz);
-			if (len < 0.5) continue;
-			const nx = -dz / len;
-			const nz = dx / len;
-			const spacing = 5;
-			const count = Math.max(1, Math.floor(len / spacing));
-			for (let k = 0; k <= count; k++) {
-				const t = count === 0 ? 0.5 : k / count;
-				const bx = p.x1 + dx * t;
-				const bz = p.z1 + dz * t;
-				const side = k % 2 === 0 ? 1 : -1;
-				const offset = p.widthM / 2 + 0.9;
-				const lx = bx + nx * offset * side;
-				const lz = bz + nz * offset * side;
-				const def = lampDefs[lampIdx % lampDefs.length];
-				const r = 0.35;
-				if (canPlaceDecoration(lx, lz, r, w, l, layout.buildings, sizeDefaults, placed)) {
-					await addModel(def, lx, lz, 0.6, 0.6, 2.6, 0);
-					placed.push({ x: lx, z: lz, r });
-				}
-				lampIdx++;
-			}
-		}
-		// A couple of entrance lamps near bottom edge
-		for (const [lx, lz] of [
-			[w * 0.5 - 2, l - 1.2],
-			[w * 0.5 + 2, l - 1.2]
-		]) {
-			const def = lampDefs[lampIdx++ % lampDefs.length];
-			if (canPlaceDecoration(lx, lz, 0.35, w, l, layout.buildings, sizeDefaults, placed)) {
-				await addModel(def, lx, lz, 0.6, 0.6, 2.8, 0);
-				placed.push({ x: lx, z: lz, r: 0.35 });
-			}
-		}
-
-		// --- Rides (mapped ride assets) - placed in open areas where they fit ---
-		const rideTargets = [
-			{ def: RIDE_DEFS[1], tw: 4.5, td: 4.5, th: 3.2, r: 2.6 }, // spinning cup (large)
-			{ def: RIDE_DEFS[2], tw: 5.5, td: 3.5, th: 4.0, r: 3.0 } // swinging ship (large)
-		];
-		const rideCandidates: Array<{ x: number; z: number }> = [];
-		// Prefer open areas
-		for (const oa of layout.openAreas) {
-			rideCandidates.push({ x: oa.x + oa.widthM * 0.3, z: oa.z + oa.lengthM * 0.3 });
-			rideCandidates.push({ x: oa.x + oa.widthM * 0.7, z: oa.z + oa.lengthM * 0.7 });
-		}
-		// Fallback spots
-		rideCandidates.push(
-			{ x: w * 0.75, z: l * 0.35 },
-			{ x: w * 0.25, z: l * 0.75 },
-			{ x: w * 0.75, z: l * 0.75 },
-			{ x: w * 0.5, z: l * 0.25 }
-		);
-		let rideCandidateIdx = 0;
-		for (const ride of rideTargets) {
-			let placedRide = false;
-			for (let tries = 0; tries < rideCandidates.length && !placedRide; tries++) {
-				const c = rideCandidates[(rideCandidateIdx + tries) % rideCandidates.length];
-				if (!canPlaceDecoration(c.x, c.z, ride.r, w, l, layout.buildings, sizeDefaults, placed)) continue;
-				await addModel(ride.def, c.x, c.z, ride.tw, ride.td, ride.th, 0, { animate: true, kind: 'ride' });
-				placed.push({ x: c.x, z: c.z, r: ride.r });
-				placedRide = true;
-				rideCandidateIdx = (rideCandidateIdx + tries + 1) % rideCandidates.length;
-			}
-		}
-
-		// --- Shopkeeper humans (mapped human asset) near stalls + shared locomotion ---
-		await ensureAnimationLibrary();
-		if (token !== assetLoadToken || !worldGroup) return;
-		const shopTemplate = await ensureModelTemplate(ASSETS.humans.shopkeeper.url!);
-		for (const b of layout.buildings) {
-			if (b.buildingType !== 'Stall') continue;
-			const fp = getBuildingFootprint(b, sizeDefaults);
-			// Place shopkeeper behind/near stall front
-			const sx = b.x + fp.widthM * 0.25;
-			const sz = b.z + fp.depthM / 2 + 0.7;
-			const r = 0.4;
-			if (!canPlaceDecoration(sx, sz, r, w, l, layout.buildings.filter((x) => x.id !== b.id), sizeDefaults, placed)) {
-				// try the other side
-				const altZ = b.z - fp.depthM / 2 - 0.7;
-				if (!canPlaceDecoration(sx, altZ, r, w, l, layout.buildings.filter((x) => x.id !== b.id), sizeDefaults, placed)) continue;
-				if (!shopTemplate) continue;
-				const model = fitModelToFootprint(shopTemplate, 0.8, 0.8, 1.8);
-				model.position.x += sx - halfW;
-				model.position.z += altZ - halfL;
-				model.rotation.y = Math.PI;
-				model.name = 'Human:Shopkeeper';
-				decoGroup.add(model);
-				attachLocomotion(model);
-				placed.push({ x: sx, z: altZ, r });
-				continue;
-			}
-			if (!shopTemplate) continue;
-			const model = fitModelToFootprint(shopTemplate, 0.8, 0.8, 1.8);
-			model.position.x += sx - halfW;
-			model.position.z += sz - halfL;
-			model.rotation.y = 0;
-			model.name = 'Human:Shopkeeper';
-			decoGroup.add(model);
-			attachLocomotion(model);
-			placed.push({ x: sx, z: sz, r });
-		}
+		worldGroup.add(createFairGround(w, l));
 	}
 
 	function rebuildBuildings() {
 		if (!buildingGroup) return;
 		disposeGroupChildren(buildingGroup);
 		buildingMeshes = [];
+		catalogAnimations = [];
 		heaterLights = [];
 		spotBeams = [];
 
@@ -961,7 +660,7 @@
 		const sizeDefaults = fairStore.sizeDefaults;
 		const halfW = layout.widthM / 2;
 		const halfL = layout.lengthM / 2;
-		const token = ++assetLoadToken;
+		++assetLoadToken;
 
 		layout.buildings.forEach((b: PlacedBuilding, idx: number) => {
 			const fp = getBuildingFootprint(b, sizeDefaults);
@@ -993,57 +692,30 @@
 				});
 			};
 
-			// Missing BuildingType models (HeaterTent, Stage, Barricade, SittingArea) -> Three.js default primitives.
-			// Stall has mapped GLB assets.
-			if (b.buildingType === 'Stall') {
-				const stallDef = getStallAssetDef(b.id, b.label);
-				// Procedural fallback while GLB loads
-				const fallback = createBuildingMesh('Stall', fp, b.label, false, idx);
-				fallback.name = 'stall-fallback';
-				attachPickingData(fallback);
-				group.add(fallback);
-				addSelectionRing();
-
-				void (async () => {
-					const template = stallDef.url ? await ensureModelTemplate(stallDef.url) : null;
-					if (!buildingGroup || token !== assetLoadToken || !template) return;
-					// Remove fallback
-					const fb = group.getObjectByName('stall-fallback');
-					if (fb) {
-						group.remove(fb);
-						fb.traverse((obj) => {
-							const mesh = obj as THREE.Mesh;
-							mesh.geometry?.dispose?.();
-							const mat = mesh.material as any;
-							if (Array.isArray(mat)) mat.forEach((m: any) => m.dispose?.());
-							else mat?.dispose?.();
-						});
+			const key = b.catalogKey ?? (b.buildingType === 'Stall' ? 'cocoa' : b.buildingType === 'HeaterTent' ? 'heater' : 'stage');
+			const def = getGameItem(key);
+			if (def) {
+				const size = (b.size === 'ultraLarge' ? 'large' : b.size) as GameSize;
+				const model = createItemModel(def, size);
+				const original = getItemFootprint(def, size);
+				model.group.scale.set(fp.widthM / original.widthM, 1, fp.depthM / original.depthM);
+				model.group.traverse(obj => {
+					if (obj instanceof THREE.Mesh) {
+						obj.geometry = obj.geometry.clone();
+						obj.material = Array.isArray(obj.material) ? obj.material.map(m => m.clone()) : obj.material.clone();
 					}
-					const model = fitModelToFootprint(template, fp.widthM, fp.depthM);
-					model.name = `asset:${stallDef.role}`;
-					attachPickingData(model);
-					group.add(model);
-				})();
-			} else {
-				// Default Three.js primitive for missing-mapped building types (HeaterTent/Stage/others).
-				const model = createBuildingMesh(
-					b.buildingType,
-					fp,
-					b.label,
-					Boolean(b.isSittingArea),
-					idx
-				);
-				attachPickingData(model);
-				group.add(model);
-				addSelectionRing();
+				});
+				attachPickingData(model.group);
+				group.add(model.group);
+				if (model.animate) catalogAnimations.push(model.animate);
 			}
+			addSelectionRing();
 
 			buildingGroup!.add(group);
 			buildingMeshes.push(group);
 		});
 
 		// Refresh mapped decorations (trees/lamps/rides/shopkeepers) so they respect layout/building changes.
-		void rebuildDecorations(token);
 	}
 
 	let pavingCanvas: HTMLCanvasElement | null = null;
@@ -1239,8 +911,25 @@
 		const halfL = layout.lengthM / 2;
 
 		if (dropGhostState) {
-			const fp = fairStore.sizeDefaults[dropGhostState.payload.size];
+			const item = dropGhostState.payload.catalogKey && getGameItem(dropGhostState.payload.catalogKey);
+			const fp = item ? (item.footprint ?? (item.roomM ? { widthM: item.roomM, depthM: item.roomM } : fairStore.sizeDefaults[dropGhostState.payload.size])) : fairStore.sizeDefaults[dropGhostState.payload.size];
 			const color = dropGhostState.valid ? '#22d3ee' : '#ef4444';
+			if (item) {
+				const size = dropGhostState.payload.size === 'ultraLarge' ? 'large' : dropGhostState.payload.size;
+				const model = createItemModel(item, size);
+				model.group.traverse(obj => {
+					if (!(obj instanceof THREE.Mesh)) return;
+					obj.geometry = obj.geometry.clone();
+					const ghostMaterial = () => new THREE.MeshBasicMaterial({
+						color, transparent: true, opacity: 0.55, depthWrite: false
+					});
+					obj.material = Array.isArray(obj.material) ? obj.material.map(ghostMaterial) : ghostMaterial();
+				});
+				const original = getItemFootprint(item, size);
+				model.group.scale.set(fp.widthM / original.widthM, 1, fp.depthM / original.depthM);
+				model.group.position.set(dropGhostState.x - halfW, 0, dropGhostState.z - halfL);
+				previewGroup.add(model.group);
+			} else {
 			const ghost = new THREE.Mesh(
 				new THREE.BoxGeometry(fp.widthM, 2.6, fp.depthM),
 				new THREE.MeshBasicMaterial({
@@ -1259,6 +948,7 @@
 			);
 			edge.position.copy(ghost.position);
 			previewGroup.add(edge);
+			}
 		}
 
 		if (drawingZoneStart && drawingZoneCurrent) {
@@ -1520,7 +1210,8 @@
 			return;
 		}
 
-		const fp = fairStore.sizeDefaults[payload.size];
+		const item = payload.catalogKey && getGameItem(payload.catalogKey);
+		const fp = item ? (item.footprint ?? (item.roomM ? { widthM: item.roomM, depthM: item.roomM } : fairStore.sizeDefaults[payload.size])) : fairStore.sizeDefaults[payload.size];
 		const snapped = clampBuildingCenter(
 			snapToGrid(pt.x),
 			snapToGrid(pt.z),
@@ -1595,6 +1286,8 @@
 		camera = new THREE.PerspectiveCamera(45, w / h, 0.5, 450);
 
 		renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+		renderer.shadowMap.enabled = true;
+		renderer.shadowMap.type = THREE.PCFShadowMap;
 		renderer.setSize(w, h);
 		renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 		hostEl.appendChild(renderer.domElement);
@@ -1610,6 +1303,11 @@
 		scene.add(new THREE.AmbientLight('#e6f2ff', 1.6));
 		const moon = new THREE.DirectionalLight('#fff2d9', 2.2);
 		moon.position.set(-28, 55, 24);
+		moon.castShadow = true;
+		moon.shadow.mapSize.set(2048, 2048);
+		Object.assign(moon.shadow.camera, { left: -42, right: 42, top: 42, bottom: -42, near: 1, far: 140 });
+		moon.shadow.bias = -0.0006;
+		moon.shadow.normalBias = 0.05;
 		scene.add(moon);
 
 		worldGroup = new THREE.Group();
@@ -1628,6 +1326,9 @@
 		crowdMesh.count = 0;
 		scene.add(crowdMesh);
 		void installHumans(scene);
+		void loadModels([...new Set(GAME_ITEMS.map(item => item.url).filter((url): url is string => !!url))]).then(() => {
+			if (scene) rebuildBuildings();
+		});
 
 		// Winter snow atmosphere
 		const snowCount = 700;
@@ -1694,6 +1395,7 @@
 				spotBeams[i].rotation.z = Math.sin(elapsed * 0.7 + i * 2.1) * 0.3;
 			}
 			for (const mixer of mixers) mixer.update(dt);
+			for (const update of catalogAnimations) update(elapsed);
 			if (snowPoints) {
 				const attr = snowPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
 				for (let i = 0; i < attr.count; i++) {
