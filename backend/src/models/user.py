@@ -14,7 +14,6 @@ class User(Document):
         "indexes": [
             "email",
             "username",
-            "role",
         ],
     }
 
