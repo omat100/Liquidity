@@ -69,4 +69,41 @@ impl AppState {
             Err("You cann't end session".to_string())
         }
     }
+
+    pub fn remove_member(
+        &mut self,
+        session_id: Uuid,
+        member_id: Uuid,
+        nikal_member_id: Uuid,
+    ) -> Result<(), String> {
+        if self
+            .permissions
+            .can_manage_members(&self.members, session_id, member_id)
+        {
+            self.members.remove_member(session_id, nikal_member_id)
+        } else {
+            Err("You can't remove members".to_string())
+        }
+    }
+
+    pub fn change_role(
+        &mut self,
+        session_id: Uuid,
+        member_id: Uuid,
+        badal_member_id: Uuid,
+        role: Role,
+    ) -> Result<(), String> {
+        if self
+            .permissions
+            .can_change_roles(&self.members, session_id, member_id)
+        {
+            if role == Role::Owner {
+                Err("You cant change ownership".to_string())
+            } else {
+                self.members.change_role(session_id, badal_member_id, role)
+            }
+        } else {
+            Err("You cant change roles".to_string())
+        }
+    }
 }

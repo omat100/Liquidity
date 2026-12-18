@@ -60,4 +60,25 @@ impl MemberService {
             .get(&session_id)
             .map_or(0, |members| members.len())
     }
+
+    pub fn change_role(
+        &mut self,
+        session_id: Uuid,
+        member_id: Uuid,
+        role: Role,
+    ) -> Result<(), String> {
+        let members = self
+            .members
+            .get_mut(&session_id)
+            .ok_or("Session not found".to_string())?;
+
+        let member = members
+            .iter_mut()
+            .find(|m| m.member_id == member_id)
+            .ok_or("Member not found".to_string())?;
+
+        member.role = role;
+
+        Ok(())
+    }
 }
