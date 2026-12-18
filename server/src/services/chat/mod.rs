@@ -1,1 +1,1 @@
-pub mod chat_manager;
+pub mod connection_manager;
