@@ -7,6 +7,7 @@ import type {
 	SizeDefaults
 } from '#lib/types/fair.js';
 import { getBuildingFootprint } from '#lib/utils/units.js';
+import { getGameItem } from '#lib/data/gameCatalog.js';
 
 const ENGINE_URL = (import.meta.env.VITE_WS_URL ?? 'ws://localhost:6050').replace(/\/+$/, '');
 /** The engine, or a shared park's room on the Rust server. */
@@ -49,11 +50,14 @@ export function serializeLayoutForBackend(
 	sizeDefaults: SizeDefaults
 ): SimulationPayload {
 	return {
+		obstacles: layout.buildings.filter(b => b.catalogKey && !getGameItem(b.catalogKey)?.buildingType).map(b => ({
+			id: b.id, x: b.x, z: b.z, ...getBuildingFootprint(b, sizeDefaults)
+		})),
 		layoutId: layout.id,
 		layoutName: layout.name,
 		dimensionsM: { width: layout.widthM, length: layout.lengthM },
 		sizeDefaultsM: JSON.parse(JSON.stringify(sizeDefaults)) as SizeDefaults,
-		buildings: layout.buildings.map((building) => ({
+		buildings: layout.buildings.filter(b => !b.catalogKey || getGameItem(b.catalogKey)?.buildingType).map((building) => ({
 			id: building.id,
 			buildingType: building.buildingType,
 			size: building.size,
@@ -296,7 +300,8 @@ function walkableCells(p: SimulationPayload) {
 	const blocks = movementBlocks(p);
 	const buildings = p.buildings.map(b => ({ id: b.id, x: b.positionM.x-b.footprintM.widthM/2,
 		z: b.positionM.z-b.footprintM.depthM/2, widthM: b.footprintM.widthM, lengthM: b.footprintM.depthM }));
-	const excluded = [...blocks, ...buildings];
+	const obstacles = (p.obstacles ?? []).map(b => ({ id: b.id, x: b.x-b.widthM/2, z: b.z-b.depthM/2, widthM: b.widthM, lengthM: b.depthM }));
+	const excluded = [...blocks, ...buildings, ...obstacles];
 	return areaGrid(p, excluded).filter(c => c.widthM > 0.5 && c.lengthM > 0.5 &&
 		!excluded.some(a => contains(a, c.x+c.widthM/2, c.z+c.lengthM/2)));
 }
@@ -312,6 +317,9 @@ async function loadLayout(payload: SimulationPayload) {
 	if ((snapshot.version ?? 1) >= 4) await backend.request('simulation.bounds', payload.dimensionsM);
 
 	await requestAll([
+		...(payload.obstacles ?? []).map(b => ['obstacle.add', {
+			id: b.id, x: b.x, y: b.z, widthM: b.widthM, depthM: b.depthM
+		}] as [string, Record<string, unknown>]),
 		...blocks.map(area => ['obstacle.add', {
 			id: 'restricted-' + area.id, x: area.x + area.widthM / 2,
 			y: area.z + area.lengthM / 2, widthM: area.widthM, depthM: area.lengthM, restricted: true
