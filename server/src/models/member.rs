@@ -7,6 +7,7 @@ pub enum Role {
     Viewer,
 }
 
+// user_id is string because it comes from flask
 #[derive(Debug, Clone)]
 pub struct SessionMember {
     pub member_id: Uuid,
