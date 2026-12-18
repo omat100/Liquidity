@@ -1,11 +1,18 @@
 <script lang="ts">
 	import { fairStore } from '#lib/stores/fairStore.svelte.js';
 	import { onDestroy } from 'svelte';
-	type Area = { id: string; x: number; z: number; widthM: number; lengthM: number; restricted: boolean };
+	import type { AreaKind } from '#lib/stores/fairStore.svelte.js';
+	type Area = { id: string; x: number; z: number; widthM: number; lengthM: number; kind: AreaKind };
+	const KINDS: Record<AreaKind, { label: string; fill: string; stroke: string }> = {
+		free: { label: 'Free', fill: '#38a992', stroke: '#087967' },
+		staffOnly: { label: 'Staff Only', fill: '#e0b23a', stroke: '#9a7410' },
+		noEntry: { label: 'No Entry', fill: '#df6454', stroke: '#a62f21' }
+	};
 	let areas = $state<Area[]>($state.snapshot(fairStore.areaSettings[fairStore.activeLayoutId] ?? []));
 	let width = $state(fairStore.activeLayout.widthM);
 	let length = $state(fairStore.activeLayout.lengthM);
-	let restricted = $state(true);
+	let kind = $state<AreaKind>('noEntry');
+	const ORDER: AreaKind[] = ['free', 'staffOnly', 'noEntry'];
 	let x = $state(0), z = $state(0), w = $state(5), l = $state(5);
 	let selected = $state<string | null>(null);
 	let error = $state('');
@@ -27,7 +34,7 @@
 			widthM: +Math.abs(a.x-b.x).toFixed(1), lengthM: +Math.abs(a.z-b.z).toFixed(1) };
 	}
 	function selectArea(a: Area) {
-		selected = a.id; restricted = a.restricted;
+		selected = a.id; kind = a.kind;
 		x = a.x; z = a.z; w = a.widthM; l = a.lengthM; showDimensions = true; error = '';
 	}
 	function clearSelection() {
@@ -37,7 +44,7 @@
 		if (!validVenue || ![x,z,w,l].every(Number.isFinite) || x < 0 || z < 0 || w <= 0 || l <= 0 || x+w > width || z+l > length) {
 			error = 'Use positive dimensions that fit inside the venue.'; return;
 		}
-		const area = { id: selected ?? crypto.randomUUID(), x, z, widthM: w, lengthM: l, restricted };
+		const area = { id: selected ?? crypto.randomUUID(), x, z, widthM: w, lengthM: l, kind };
 		areas = selected ? areas.map(a => a.id === selected ? area : a) : [...areas, area];
 		clearSelection();
 	}
@@ -64,8 +71,9 @@
 		<div class="body">
 			<div class="map-panel">
 				<div class="tools">
-					<button class:chosen={!restricted} onclick={() => restricted = false}>● Walkable</button>
-					<button class:chosen={restricted} onclick={() => restricted = true}>● Restricted</button>
+					{#each Object.entries(KINDS) as [k, v]}
+						<button class:chosen={kind === k} onclick={() => kind = k as AreaKind}><span style:color={v.fill}>●</span> {v.label}</button>
+					{/each}
 				</div>
 				<p class="hint">Drag across the map to draw an area. Select an area in the list to edit its dimensions.</p>
 				{#if validVenue}
@@ -94,17 +102,18 @@
 						{#each fairStore.activeLayout.buildings as b}
 							<circle cx={b.x} cy={b.z} r="1.2" fill="#51889b"/>
 						{/each}
-						{#each areas as a (a.id)}
+						<!-- the stronger kinds on top, like they take priority -->
+						{#each [...areas].sort((p, q) => ORDER.indexOf(p.kind) - ORDER.indexOf(q.kind)) as a (a.id)}
 							<rect x={a.x} y={a.z} width={a.widthM} height={a.lengthM}
-								fill={a.restricted ? '#df6454' : '#38a992'} fill-opacity=".5"
-								stroke={selected === a.id ? '#253b48' : a.restricted ? '#a62f21' : '#087967'} stroke-width=".22"/>
+								fill={KINDS[a.kind].fill} fill-opacity=".5"
+								stroke={selected === a.id ? '#253b48' : KINDS[a.kind].stroke} stroke-width=".22"/>
 						{/each}
 						{#if preview}
 							<rect x={preview.x} y={preview.z} width={preview.widthM} height={preview.lengthM}
-								fill={restricted ? '#df6454' : '#38a992'} fill-opacity=".45" stroke="#244c53" stroke-width=".2" stroke-dasharray=".5 .3"/>
+								fill={KINDS[kind].fill} fill-opacity=".45" stroke="#244c53" stroke-width=".2" stroke-dasharray=".5 .3"/>
 						{/if}
 					</svg>
-					<div class="legend"><span><i class="walk"></i>Walkable</span><span><i class="block"></i>Restricted</span><span><i class="building"></i>Building</span><span><i class="path"></i>Path</span></div>
+					<div class="legend"><span><i class="walk"></i>Free</span><span><i class="staff"></i>Staff Only</span><span><i class="block"></i>No Entry</span><span><i class="building"></i>Building</span><span><i class="path"></i>Path</span></div>
 				{:else}
 					<p class="error">Venue dimensions must be between the current size and 150 m.</p>
 				{/if}
@@ -123,7 +132,7 @@
 					{#each areas as a, i (a.id)}
 						<div class="area-row" class:selected={selected === a.id}>
 							<button class="area-info" onclick={() => selectArea(a)}>
-								<strong>{a.restricted ? 'Restricted' : 'Walkable'} {i+1}</strong>
+								<strong>{KINDS[a.kind].label} {i+1}</strong>
 								<small>{a.widthM} × {a.lengthM} m · X {a.x}, Z {a.z}</small>
 							</button>
 							<button class="remove" aria-label={`Remove area ${i+1}`} onclick={() => {
@@ -144,7 +153,7 @@
 					</div>
 					<button class="primary" onclick={saveArea}>{selected ? 'Save area' : 'Add area'}</button>
 				{/if}
-				<p class="hint">Restricted areas take priority. If any walkable areas exist, visitors stay within them.</p>
+				<p class="hint">No Entry is for nobody and Staff Only for staff alone; they take priority over Free. If any Free areas exist, visitors stay within them and only staff walk outside.</p>
 			</div>
 		</div>
 		<footer>
@@ -175,7 +184,7 @@
 	.hint { font-size:13px; line-height:1.45; color:#705f48; }
 	svg { width:100%; max-height:55vh; background:#e4efea; border:1px solid #79a6a4; border-radius:10px; touch-action:none; cursor:crosshair; }
 	.legend { font-size:12px; } .legend span { display:flex; align-items:center; gap:4px; }
-	i { width:12px; height:12px; border-radius:3px; } .walk { background:#38a992; } .block { background:#df6454; } .building { background:#51889b; } .path { background:#dfb35f; }
+	i { width:12px; height:12px; border-radius:3px; } .walk { background:#38a992; } .block { background:#df6454; } .staff { background:#e0b23a; } .building { background:#51889b; } .path { background:#dfb35f; }
 	.inputs { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
 	label { display:grid; gap:4px; font-size:12px; font-weight:650; }
 	input { width:100%; min-width:0; padding:8px; border:1px solid #c6ad87; border-radius:7px; background:#fffaf1; color:#493a28; }

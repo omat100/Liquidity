@@ -106,6 +106,7 @@ namespace networking {
     void SimulationController::activate() {
         ai::CrowdManager::current = &crowd;
         ai::ShopManager::current = &shops;
+        crowd.setStaffRoad(&staffWalkways);
     }
 
     SimulationController::~SimulationController() {
@@ -148,23 +149,49 @@ namespace networking {
     void SimulationController::rebuildWalkways() {
         const float margin = object::Building::margin;
         walkways = road;
+        staffWalkways = road;
+        const auto block = [this](math::Vector2 min, math::Vector2 max, bool forStaff) {
+            walkways.addBlock(min, max);
+            if (forStaff) staffWalkways.addBlock(min, max);
+        };
         for (const auto& pair : buildings) {
             const object::Building* building = pair.first;
             const math::Vector2 position = building->getPosition();
             const math::Vector2 half{building->getWidth() / 2.0f + margin, building->getDepth() / 2.0f + margin};
-            walkways.addBlock(position - half, position + half);
+            block(position - half, position + half, true);
             if (building->getSize() == object::Size::ultraLarge) continue;
 
             const float gap = object::Building::lineGap;
-            walkways.addBlock(building->getExit() + math::Vector2{gap - margin, -0.6f},
-                              building->getEntrance() + math::Vector2{margin - gap, 0.6f});
+            block(building->getExit() + math::Vector2{gap - margin, -0.6f},
+                  building->getEntrance() + math::Vector2{margin - gap, 0.6f}, true);
         }
+        std::vector<navigation::Block> visitorZones, staffZones;
         for (const auto& obstacle : obstacles) {
             const math::Vector2 position{obstacle.x, obstacle.y};
             const math::Vector2 half{obstacle.widthM / 2.0f + margin, obstacle.depthM / 2.0f + margin};
-            walkways.addBlock(position - half, position + half);
+            const bool staffToo = obstacle.zone != navigation::RestrictedZone::StaffOnly;
+            block(position - half, position + half, staffToo);
+            if (obstacle.zone == navigation::RestrictedZone::Free) continue;
+            // the zone itself, without the margin, is where people may not stand
+            const math::Vector2 inner{obstacle.widthM / 2.0f, obstacle.depthM / 2.0f};
+            visitorZones.push_back({position - inner, position + inner});
+            if (staffToo) staffZones.push_back({position - inner, position + inner});
         }
+        if (boundsWidth > 0.0f && boundsLength > 0.0f) {
+            // a strip just outside every side of the venue
+            const float out = 1000.0f; // deep, so the nearest free ground is always back inside
+            const navigation::Block sides[] = {
+                {{-out, -out}, {boundsWidth + out, 0.0f}}, {{-out, boundsLength}, {boundsWidth + out, boundsLength + out}},
+                {{-out, 0.0f}, {0.0f, boundsLength}}, {{boundsWidth, 0.0f}, {boundsWidth + out, boundsLength}}};
+            for (const auto& side : sides) {
+                block(side.min, side.max, true);
+                visitorZones.push_back(side);
+                staffZones.push_back(side);
+            }
+        }
+        crowd.setZones(std::move(visitorZones), std::move(staffZones));
         walkways.connectBlocks();
+        staffWalkways.connectBlocks();
     }
 
     std::vector<const object::People*> SimulationController::visiblePeople() const {
@@ -275,7 +302,7 @@ namespace networking {
         state["openAreas"] = std::move(areaArray);
 
         // raise when a page needs something an older server can't do
-        state["version"] = 3;
+        state["version"] = 4;
 
         boost::json::array obstacleArray;
         for (const auto& obstacle : obstacles) {
@@ -285,6 +312,8 @@ namespace networking {
             entry["y"] = obstacle.y;
             entry["widthM"] = obstacle.widthM;
             entry["depthM"] = obstacle.depthM;
+            entry["zone"] = obstacle.zone == navigation::RestrictedZone::NoEntry ? "noEntry"
+                : obstacle.zone == navigation::RestrictedZone::StaffOnly ? "staffOnly" : "free";
             obstacleArray.push_back(std::move(entry));
         }
         state["obstacles"] = std::move(obstacleArray);
@@ -417,6 +446,14 @@ namespace networking {
                 simulationStatus = "paused";
                 return updated("simulation.pause", requestId);
             }
+            if (type == "simulation.bounds") {
+                if (!payload) return error(requestId, "Missing payload object");
+                boundsWidth = static_cast<float>(numberOr(*payload, "width", 0.0));
+                boundsLength = static_cast<float>(numberOr(*payload, "length", 0.0));
+                rebuildWalkways();
+                ai::CrowdManager::getInstance().reroute(walkways);
+                return updated("simulation.bounds", requestId);
+            }
             if (type == "simulation.reset") {
                 ai::CrowdManager::getInstance().reset();
                 ai::ShopManager::getInstance().clearPeople();
@@ -435,12 +472,14 @@ namespace networking {
 
                 const double x = numberOr(*payload, "x", 0.0);
                 const double y = numberOr(*payload, "y", 0.0);
+                const bool staff = boolOr(*payload, "staff", false);
+                const navigation::Road& way = staff ? staffWalkways : walkways;
                 auto person = std::make_unique<object::People>(
-                    math::Transform{walkways.getNearestFree({static_cast<float>(x), static_cast<float>(y)}), {0.0f, 0.0f}});
+                    math::Transform{way.getNearestFree({static_cast<float>(x), static_cast<float>(y)}), {0.0f, 0.0f}});
                 object::People* pointer = person.get();
                 pointer->setId(id);
                 pointer->setSpeed(randomSpeed());
-                pointer->setStaff(boolOr(*payload, "staff", false));
+                pointer->setStaff(staff);
                 ai::CrowdManager::getInstance().addPerson(std::move(person));
                 userById[id] = pointer;
                 return updated("user.add", requestId);
@@ -642,6 +681,9 @@ namespace networking {
                 obstacle.y = static_cast<float>(numberOr(*payload, "y", 0.0));
                 obstacle.widthM = static_cast<float>(numberOr(*payload, "widthM", 0.5));
                 obstacle.depthM = static_cast<float>(numberOr(*payload, "depthM", 0.5));
+                const std::string zone = stringOr(*payload, "zone", boolOr(*payload, "restricted", false) ? "noEntry" : "");
+                if (zone == "noEntry") obstacle.zone = navigation::RestrictedZone::NoEntry;
+                else if (zone == "staffOnly") obstacle.zone = navigation::RestrictedZone::StaffOnly;
                 obstacles.push_back(obstacle);
                 return updated("obstacle.add", requestId);
             }

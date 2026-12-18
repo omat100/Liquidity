@@ -81,6 +81,7 @@ export interface SimulationPayload {
 	visitorCount?: number;
 	restrictedAreas?: Array<{ id: string; x: number; z: number; widthM: number; lengthM: number }>;
 	allowedAreas?: Array<{ id: string; x: number; z: number; widthM: number; lengthM: number }>;
+	staffOnlyAreas?: Array<{ id: string; x: number; z: number; widthM: number; lengthM: number }>;
 	layoutId: string;
 	layoutName: string;
 	dimensionsM: { width: number; length: number };

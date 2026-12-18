@@ -9,8 +9,11 @@ import {
 	type GameCategory,
 	type GameItemDef,
 	type GameSize,
-	type TileKind
+	type TileKind,
+	type ZoneKind
 } from '#lib/data/gameCatalog.js';
+
+type PaintKind = NonNullable<GameItemDef['tile']>;
 import type { BackendAgentFrame } from '#lib/types/fair.js';
 import { snapToGrid } from '#lib/utils/units.js';
 
@@ -42,6 +45,7 @@ interface ItemStats {
 interface SavedPark {
 	items: ParkItem[];
 	tiles: Record<string, TileKind>;
+	zones?: Record<string, ZoneKind>;
 	stats: Record<string, ItemStats>;
 	coins: number;
 	mechanics?: number;
@@ -93,10 +97,32 @@ function tileRect(tile: string): Rect {
 	return { x1: cx * TILE_M, z1: cz * TILE_M, x2: (cx + 1) * TILE_M, z2: (cz + 1) * TILE_M };
 }
 
+const LAST_TILE = PARK_SIZE_M / TILE_M - 1;
+
+/** Which side of the park a fence tile is on, top and bottom first at the corners. */
+export function gateSide(tile: string): 'n' | 's' | 'e' | 'w' | null {
+	const [cx, cz] = tile.split(',').map(Number);
+	if (cz === LAST_TILE) return 's';
+	if (cz === 0) return 'n';
+	if (cx === LAST_TILE) return 'e';
+	if (cx === 0) return 'w';
+	return null;
+}
+
+/** Where visitors come in and go out at a gate, just inside the fence. */
+function gatePoint(tile: string): { x: number; z: number } {
+	const [cx, cz] = tile.split(',').map(Number);
+	const side = gateSide(tile);
+	return {
+		x: side === 'e' ? PARK_SIZE_M - 0.8 : side === 'w' ? 0.8 : (cx + 0.5) * TILE_M,
+		z: side === 's' ? PARK_SIZE_M - 0.8 : side === 'n' ? 0.8 : (cz + 0.5) * TILE_M
+	};
+}
+
 const gateRect: Rect = { x1: 23, z1: PARK_SIZE_M - 4, x2: 29, z2: PARK_SIZE_M };
 
 function emptyPark(): SavedPark {
-	return { items: [], tiles: { [GATE_TILE]: 'path' }, stats: {}, coins: START_COINS };
+	return { items: [], tiles: { [GATE_TILE]: 'gate' }, zones: {}, stats: {}, coins: START_COINS };
 }
 
 function loadPark(): SavedPark {
@@ -109,7 +135,8 @@ function loadPark(): SavedPark {
 			items: saved.items.filter(
 				(item) => getGameItem(item.key) && Number.isFinite(item.x) && Number.isFinite(item.z)
 			),
-			tiles: { ...saved.tiles, [GATE_TILE]: 'path' },
+			tiles: { ...saved.tiles, [GATE_TILE]: 'gate' },
+			zones: saved.zones ?? {},
 			stats: saved.stats ?? {},
 			coins: Math.max(0, saved.coins),
 			mechanics: Math.max(0, Math.min(MECHANICS.max, Math.floor(saved.mechanics ?? 0) || 0))
@@ -132,6 +159,13 @@ function toServer(item: ParkItem): { type: 'building' | 'obstacle'; payload: Rec
 	};
 }
 
+/** A zone tile as the C++ server's zone obstacle. */
+function zoneToServer(tile: string, zone: ZoneKind) {
+	const rect = tileRect(tile);
+	return { id: 'zone-' + tile, x: (rect.x1 + rect.x2) / 2, y: (rect.z1 + rect.z2) / 2, widthM: TILE_M, depthM: TILE_M, zone };
+}
+const isZone = (kind: string): kind is ZoneKind | 'free' => kind === 'noEntry' || kind === 'staffOnly' || kind === 'free';
+
 const WAGE_SECONDS = 15;
 const isMechanic = (agent: BackendAgentFrame) => agent.id.startsWith('mechanic-');
 
@@ -139,6 +173,7 @@ class GameStore {
 	private readonly saved = loadPark();
 	items = $state.raw<ParkItem[]>(this.saved.items);
 	tiles = $state.raw<Record<string, TileKind>>(this.saved.tiles);
+	zones = $state.raw<Record<string, ZoneKind>>(this.saved.zones ?? {});
 	stats = $state.raw<Record<string, ItemStats>>(this.saved.stats);
 	coins = $state(this.saved.coins);
 	mechanics = $state(this.saved.mechanics ?? 0);
@@ -181,6 +216,16 @@ class GameStore {
 	private unpaidSeconds = 0;
 	private lastStaffCheck = 0;
 	private changed = false;
+
+	gates = $derived(
+		Object.keys(this.tiles)
+			.filter((tile) => this.tiles[tile] === 'gate')
+			.map(gatePoint)
+	);
+	/** Visitors and mechanics on their way out. */
+	private leaving = new Set<string>();
+	/** Lines each visitor has been through, and how many they came for. */
+	private visits = new Map<string, { count: number; inLine: boolean; wants: number }>();
 
 	selected = $derived(this.items.find((item) => item.id === this.selectedId) ?? null);
 	wantedVisitors = $derived(
@@ -246,19 +291,21 @@ class GameStore {
 					return;
 				}
 				const sent = this.items;
+				const sentZones = this.zones;
 				const closed = this.brokenIds();
-				await simulationAdapter.loadPark(
-					sent.map((item) => {
+				await simulationAdapter.loadPark([
+					...sent.map((item) => {
 						const { type, payload } = toServer(item);
 						return { type, payload: { ...payload, open: !closed.includes(item.id) } };
-					})
-				);
+					}),
+					...Object.entries(sentZones).map(([tile, zone]) => ({ type: 'obstacle' as const, payload: zoneToServer(tile, zone) }))
+				]);
 				if (!this.open) return;
 				this.lastServed = {};
 				this.serverProblem = null;
 				this.live = true;
 				// anything built or repaired while the park was loading
-				if (this.items !== sent || String(closed) !== String(this.brokenIds())) this.connect();
+				if (this.items !== sent || this.zones !== sentZones || String(closed) !== String(this.brokenIds())) this.connect();
 				else if (this.paused) await simulationAdapter.command('simulation.pause');
 			} catch (err) {
 				this.serverProblem =
@@ -290,7 +337,19 @@ class GameStore {
 		this.visitors = 0;
 		this.lines = {};
 		this.repairs = {};
+		this.leaving.clear();
+		this.visits.clear();
 	};
+
+	/** Walks someone to the nearest gate, the server takes them away there. */
+	private sendOut(agent: BackendAgentFrame) {
+		const away = (gate: { x: number; z: number }) => Math.hypot(gate.x - agent.x, gate.z - agent.z);
+		const gate = this.gates.reduce((best, other) => (away(other) < away(best) ? other : best));
+		this.leaving.add(agent.id);
+		simulationAdapter
+			.command('user.leave', { id: agent.id, x: gate.x, y: gate.z })
+			.catch(() => this.leaving.delete(agent.id));
+	}
 
 	private handleFrame = (frame: SimulationFrame) => {
 		if (!this.live) return;
@@ -306,6 +365,21 @@ class GameStore {
 		}
 		if (JSON.stringify(lines) !== JSON.stringify(this.lines)) this.lines = lines;
 		if (this.guest) return;
+
+		// visitors go home after the attractions they came for
+		const here = new Set(frame.agents.map((agent) => agent.id));
+		for (const id of this.leaving) if (!here.has(id)) this.leaving.delete(id);
+		for (const id of this.visits.keys()) if (!here.has(id)) this.visits.delete(id);
+		for (const agent of visitors) {
+			const inLine = agent.state === 'arrived' && !!agent.buildingId;
+			const seen = this.visits.get(agent.id) ?? { count: 0, inLine: false, wants: 3 + Math.floor(Math.random() * 4) };
+			if (seen.inLine && !inLine) seen.count++;
+			seen.inLine = inLine;
+			this.visits.set(agent.id, seen);
+			if (seen.count >= seen.wants && !inLine && agent.state !== 'leaving' && !this.leaving.has(agent.id)) {
+				this.sendOut(agent);
+			}
+		}
 
 		for (const item of this.items) {
 			const served = frame.served?.[item.id];
@@ -417,7 +491,9 @@ class GameStore {
 
 		const broken = this.items.filter((item) => this.isBroken(item.id));
 		const brokenIds = new Set<string | null | undefined>(broken.map((item) => item.id));
-		const staff = this.agents.filter(isMechanic);
+		const staff = this.agents.filter(
+			(agent) => isMechanic(agent) && !this.leaving.has(agent.id) && agent.state !== 'leaving'
+		);
 		const free = staff.filter((agent) => !brokenIds.has(agent.buildingId));
 		if (staff.length < this.mechanics) {
 			this.send('user.add', {
@@ -427,8 +503,7 @@ class GameStore {
 				staff: true
 			});
 		} else if (staff.length > this.mechanics) {
-			const leaving = free[0] ?? staff[0];
-			simulationAdapter.command('user.remove', { id: leaving.id }).catch(() => {});
+			this.sendOut(free[0] ?? staff[0]);
 			return;
 		}
 
@@ -451,20 +526,23 @@ class GameStore {
 		}
 	}
 
-	/** Visitors trickle in through the gate until the park is as busy as it deserves. */
+	/** Visitors trickle in through the gates until the park is as busy as it deserves. */
 	private updateVisitors() {
 		if (!this.live || this.paused || this.guest) return;
-		const visitors = this.agents.filter((agent) => !isMechanic(agent));
+		const visitors = this.agents.filter(
+			(agent) => !isMechanic(agent) && !this.leaving.has(agent.id) && agent.state !== 'leaving'
+		);
 		if (visitors.length < this.wantedVisitors) {
+			const gate = this.gates[Math.floor(Math.random() * this.gates.length)];
 			this.send('user.add', {
 				id: `visitor-${Date.now().toString(36)}-${this.nextVisitor++}`,
-				x: PARK_SIZE_M / 2 - 1 + Math.random() * 2,
-				y: PARK_SIZE_M - 0.8
+				x: gate.x - 1 + Math.random() * 2,
+				y: gate.z - 1 + Math.random() * 2
 			});
 		} else if (visitors.length > this.wantedVisitors) {
+			// someone in a line goes a little later, when they are done
 			const leaving = visitors.find((agent) => agent.state !== 'arrived');
-			// they may have joined a line in the meantime, then the next one leaves
-			if (leaving) simulationAdapter.command('user.remove', { id: leaving.id }).catch(() => {});
+			if (leaving) this.sendOut(leaving);
 		}
 	}
 
@@ -474,6 +552,7 @@ class GameStore {
 		this.onPark?.({
 			items: this.items,
 			tiles: this.tiles,
+			zones: this.zones,
 			stats: this.stats,
 			coins: this.coins,
 			mechanics: this.mechanics,
@@ -485,6 +564,7 @@ class GameStore {
 			const park: SavedPark = {
 				items: this.items,
 				tiles: this.tiles,
+				zones: this.zones,
 				stats: this.stats,
 				coins: this.coins,
 				mechanics: this.mechanics
@@ -554,6 +634,9 @@ class GameStore {
 		if (!inside(body, 1) || (line && !inside(line, 0.5))) return false;
 		if (overlaps(body, gateRect) || (line && overlaps(line, gateRect))) return false;
 		if (Object.keys(this.tiles).some((tile) => overlaps(body, tileRect(tile)))) return false;
+		// attractions and their lines stay out of zones
+		const zoned = (rect: Rect | null) => !!rect && Object.keys(this.zones).some((tile) => overlaps(rect, tileRect(tile)));
+		if (def.buildingType && (zoned(body) || zoned(line))) return false;
 
 		return !this.items.some((other) => {
 			if (other.id === ignoreId) return false;
@@ -660,15 +743,42 @@ class GameStore {
 		this.changed = true;
 	}
 
-	canPaint(tile: string): boolean {
+	canPaint(tile: string, kind?: PaintKind): boolean {
+		if (kind === 'gate' && (!gateSide(tile) || this.zones[tile])) return false;
+		if (kind === 'free') return !!this.zones[tile];
 		const rect = tileRect(tile);
 		if (rect.x1 < 0 || rect.z1 < 0 || rect.x2 > PARK_SIZE_M || rect.z2 > PARK_SIZE_M) return false;
+		if (kind && isZone(kind)) {
+			// a zone may lie over paths and trees, but not on a gate, an attraction or its line
+			if (this.tiles[tile] === 'gate') return false;
+			return !this.items.some((item) => {
+				const def = getGameItem(item.key)!;
+				const line = lineRect(def, item.size, item.x, item.z);
+				return !!def.buildingType && (overlaps(rect, bodyRect(def, item.size, item.x, item.z)) || (!!line && overlaps(rect, line)));
+			});
+		}
 		return !this.items.some((item) =>
 			overlaps(rect, bodyRect(getGameItem(item.key)!, item.size, item.x, item.z))
 		);
 	}
 
-	paint(tile: string, kind: TileKind | 'erase') {
+	private paintZone(tile: string, kind: ZoneKind | 'free') {
+		const current = this.zones[tile];
+		if (current === kind || (kind === 'free' && !current)) return;
+		if (this.guest) return this.onAction?.('paint', [tile, kind]);
+		if (kind !== 'free' && (!this.canPaint(tile, kind) || !this.pay(getGameItem(kind)!.price))) return;
+		const { [tile]: _removed, ...zones } = this.zones;
+		this.zones = kind === 'free' ? zones : { ...zones, [tile]: kind };
+		if (current) {
+			this.coins += Math.floor(getGameItem(current)!.price / 2);
+			this.send('obstacle.remove', { id: 'zone-' + tile });
+		}
+		if (kind !== 'free') this.send('obstacle.add', zoneToServer(tile, kind));
+		this.changed = true;
+	}
+
+	paint(tile: string, kind: PaintKind) {
+		if (isZone(kind)) return this.paintZone(tile, kind);
 		const current = this.tiles[tile];
 		if (tile === GATE_TILE || current === kind) return;
 		if (this.guest) return this.onAction?.('paint', [tile, kind]);
@@ -678,7 +788,7 @@ class GameStore {
 			const { [tile]: _removed, ...tiles } = this.tiles;
 			this.tiles = tiles;
 		} else {
-			if (!this.canPaint(tile) || !this.pay(getGameItem(kind)!.price)) return;
+			if (!this.canPaint(tile, kind) || !this.pay(getGameItem(kind)!.price)) return;
 			this.tiles = { ...this.tiles, [tile]: kind };
 		}
 		this.coins += refund;
@@ -708,7 +818,7 @@ class GameStore {
 		} else if (name === 'fix' && item) this.fix(item);
 		else if (name === 'hire') this.hire();
 		else if (name === 'letGo') this.letGo();
-		else if (name === 'paint') this.paint(args[0] as string, args[1] as TileKind | 'erase');
+		else if (name === 'paint') this.paint(args[0] as string, args[1] as PaintKind);
 		else if (name === 'togglePause') this.togglePause();
 		this.save();
 	}
@@ -722,6 +832,7 @@ class GameStore {
 	setPark(park: SharedPark) {
 		this.items = park.items;
 		this.tiles = park.tiles;
+		this.zones = park.zones ?? {};
 		this.stats = park.stats;
 		this.coins = park.coins;
 		this.mechanics = park.mechanics ?? 0;
@@ -740,6 +851,7 @@ class GameStore {
 			const park = loadPark();
 			this.items = park.items;
 			this.tiles = park.tiles;
+			this.zones = park.zones ?? {};
 			this.stats = park.stats;
 			this.coins = park.coins;
 			this.mechanics = park.mechanics ?? 0;
@@ -757,6 +869,7 @@ class GameStore {
 		const park = emptyPark();
 		this.items = park.items;
 		this.tiles = park.tiles;
+		this.zones = {};
 		this.stats = park.stats;
 		this.coins = park.coins;
 		this.mechanics = 0;

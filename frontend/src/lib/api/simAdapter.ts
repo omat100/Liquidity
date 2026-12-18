@@ -287,14 +287,20 @@ function areaGrid(p: SimulationPayload, rectangles: AreaRect[]) {
 	}
 	return cells;
 }
-function movementBlocks(p: SimulationPayload): AreaRect[] {
+type ZoneRect = AreaRect & { zone: 'noEntry' | 'staffOnly' };
+// No Entry beats Staff Only beats Free; with any Free areas, the ground outside them is Staff Only
+function movementBlocks(p: SimulationPayload): ZoneRect[] {
 	const allowed = p.allowedAreas ?? [];
 	const restricted = p.restrictedAreas ?? [];
-	if (!allowed.length) return restricted;
-	return areaGrid(p, [...allowed, ...restricted]).filter(c =>
-		!allowed.some(a => contains(a, c.x+c.widthM/2, c.z+c.lengthM/2)) ||
-		restricted.some(a => contains(a, c.x+c.widthM/2, c.z+c.lengthM/2))
-	);
+	const staffOnly = p.staffOnlyAreas ?? [];
+	if (!allowed.length) return [...restricted.map(a => ({ ...a, zone: 'noEntry' as const })),
+		...staffOnly.map(a => ({ ...a, zone: 'staffOnly' as const }))];
+	return areaGrid(p, [...allowed, ...restricted, ...staffOnly]).flatMap((c): ZoneRect[] => {
+		const inside = (a: AreaRect) => contains(a, c.x+c.widthM/2, c.z+c.lengthM/2);
+		if (restricted.some(inside)) return [{ ...c, zone: 'noEntry' as const }];
+		if (staffOnly.some(inside) || !allowed.some(inside)) return [{ ...c, zone: 'staffOnly' as const }];
+		return [];
+	});
 }
 function walkableCells(p: SimulationPayload) {
 	const blocks = movementBlocks(p);
@@ -322,7 +328,7 @@ async function loadLayout(payload: SimulationPayload) {
 		}] as [string, Record<string, unknown>]),
 		...blocks.map(area => ['obstacle.add', {
 			id: 'restricted-' + area.id, x: area.x + area.widthM / 2,
-			y: area.z + area.lengthM / 2, widthM: area.widthM, depthM: area.lengthM, restricted: true
+			y: area.z + area.lengthM / 2, widthM: area.widthM, depthM: area.lengthM, zone: area.zone
 		}] as [string, Record<string, unknown>]),
 		...payload.buildings.map((building) => [
 			'building.add',
@@ -365,8 +371,11 @@ async function loadLayout(payload: SimulationPayload) {
 		const xRatio = ((index * 0.61803398875) % 1);
 		const yRatio = ((index * 0.75487766625) % 1);
 		const cell = freeCells[index % freeCells.length];
+		// every 10th person is staff, who may also walk through Staff Only areas
+		const staff = index % 10 === 9;
 		return {
-			id: `fair-${payload.layoutId}-${index + 1}`,
+			id: `fair-${staff ? 'staff-' : ''}${payload.layoutId}-${index + 1}`,
+			staff,
 			x: cell.x + xRatio * cell.widthM,
 			y: cell.z + yRatio * cell.lengthM
 		};
@@ -518,7 +527,7 @@ export const simulationAdapter: SimulationBackendAdapter = {
 
 	async loadPark(items) {
 		const before = await clearServer();
-		if ((before.version ?? 1) < 2) throw new Error('old-server');
+		if ((before.version ?? 1) < 4) throw new Error('old-server');
 		await requestAll(items.map((item) => [`${item.type}.add`, item.payload]));
 		await backend.request('simulation.start');
 	},

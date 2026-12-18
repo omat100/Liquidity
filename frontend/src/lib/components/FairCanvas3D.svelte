@@ -5,7 +5,7 @@
 	import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 	import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 	import { fairStore } from '#lib/stores/fairStore.svelte.js';
-	import { loadModels, createItemModel, getVisitorPoses } from './game/gameModels.js';
+	import { loadModels, createItemModel, getVisitorPoses, MECHANIC_COAT } from './game/gameModels.js';
 	import { createFairGround } from './fairGround.js';
 	import { GAME_ITEMS, getGameItem, getItemFootprint, type GameSize } from '#lib/data/gameCatalog.js';
 	import {
@@ -53,10 +53,10 @@
 		const areas = fairStore.areaPreview ?? fairStore.areaSettings[fairStore.activeLayoutId] ?? [];
 		const { widthM, lengthM } = fairStore.activeLayout;
 		for (const a of areas) {
-			if (!a.restricted || a.widthM <= 0 || a.lengthM <= 0) continue;
+			if (a.kind === 'free' || a.widthM <= 0 || a.lengthM <= 0) continue;
 			const mesh = new THREE.Mesh(
 				new THREE.PlaneGeometry(a.widthM, a.lengthM).rotateX(-Math.PI / 2),
-				new THREE.MeshBasicMaterial({ color: '#ef5350', transparent: true, opacity: .28, depthWrite: false, side: THREE.DoubleSide })
+				new THREE.MeshBasicMaterial({ color: a.kind === 'staffOnly' ? '#f2b632' : '#ef5350', transparent: true, opacity: .28, depthWrite: false, side: THREE.DoubleSide })
 			);
 			mesh.position.set(a.x + a.widthM / 2 - widthM / 2, .18, a.z + a.lengthM / 2 - lengthM / 2);
 			mesh.renderOrder = 5;
@@ -106,6 +106,7 @@
 	}
 	const humanMaterial = new THREE.MeshLambertMaterial({ vertexColors: true });
 	const coats = ['#3975a8','#d35b48','#687d48','#8b5b9c','#db9941','#367e80'].map(c => new THREE.Color(c));
+	const staffCoat = new THREE.Color(MECHANIC_COAT);
 	const humanMatrix = new THREE.Matrix4(), humanRotation = new THREE.Quaternion();
 	const humanUp = new THREE.Vector3(0,1,0), humanScale = new THREE.Vector3(1,1,1);
 	async function installHumans(target: THREE.Scene) {
@@ -1039,7 +1040,7 @@
 				humanMatrix.compose(dummy.position, humanRotation, humanScale);
 				pose.body.setMatrixAt(pose.body.count++, humanMatrix);
 				pose.coat.setMatrixAt(pose.coat.count, humanMatrix);
-				pose.coat.setColorAt(pose.coat.count++, coats[i % coats.length]);
+				pose.coat.setColorAt(pose.coat.count++, agent.id.startsWith('fair-staff-') ? staffCoat : coats[i % coats.length]);
 			} else {
 				dummy.updateMatrix();
 				crowdMesh.setMatrixAt(i, dummy.matrix);
