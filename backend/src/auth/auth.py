@@ -23,7 +23,7 @@ def login():
     if not user or not bcrypt.check_password_hash(user.password_hash, password):
         return {"status": False, "message": "Not valid email or password"}, 401
 
-    token = create_access_token(identity=str(user.user_id))
+    token = create_access_token(identity=str(user.user_id), additional_claims={"username": user.username})
     return {
         "status": True,
         "access_token": token,

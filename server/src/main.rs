@@ -31,7 +31,7 @@ async fn main() {
         std::process::exit(0);
     });
 
-    let port = std::env::var("PORT").unwrap_or("7070".to_string());
+    let port = std::env::var("PORT").unwrap_or("7080".to_string());
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}"))
         .await
         .expect("Port is in use");

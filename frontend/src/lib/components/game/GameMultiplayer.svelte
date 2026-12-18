@@ -66,7 +66,7 @@
 			{#each multiplayer.members as member (member.member_id)}
 				<li>
 					<i class="dot" class:on={multiplayer.online.includes(member.member_id) || member.member_id === multiplayer.memberId}></i>
-					<span class="who">{member.member_id === multiplayer.memberId ? 'You' : `Player ${member.user_id.slice(-4)}`}</span>
+					<span class="who">{member.member_id === multiplayer.memberId ? `${member.username || 'You'} (you)` : member.username || `Player ${member.user_id.slice(-4)}`}</span>
 					{#if multiplayer.isOwner && member.role !== 'Owner'}
 						<select value={member.role} onchange={(event) => roleOf(member, event.currentTarget.value)} aria-label="Role">
 							<option>Editor</option>

@@ -13,15 +13,17 @@ pub enum Role {
 pub struct SessionMember {
     pub member_id: Uuid,
     pub user_id: String,
+    pub username: String,
     pub session_id: Uuid,
     pub role: Role,
 }
 
 impl SessionMember {
-    pub fn new(user_id: String, session_id: Uuid, role: Role) -> Self {
+    pub fn new(user_id: String, username: String, session_id: Uuid, role: Role) -> Self {
         Self {
             member_id: Uuid::new_v4(),
             user_id,
+            username,
             session_id,
             role,
         }

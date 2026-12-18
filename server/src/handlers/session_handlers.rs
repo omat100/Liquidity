@@ -7,6 +7,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::{
+    auth::jwt::Username,
     engine,
     models::{member::Role, session::SessionStatus},
     state::{AppState, SharedState},
@@ -20,11 +21,12 @@ pub struct CreateSessionRequest {
 pub async fn create_session(
     State(state): State<SharedState>,
     Extension(user_id): Extension<String>,
+    Extension(Username(username)): Extension<Username>,
     Json(payload): Json<CreateSessionRequest>,
 ) -> Json<serde_json::Value> {
     let mut state = state.write().await;
 
-    match state.create_session(user_id, payload.name) {
+    match state.create_session(user_id, username, payload.name) {
         Ok(session_id) => Json(json!({
             "status": true,
             "session_id": session_id,
@@ -86,12 +88,13 @@ pub async fn get_session(
 pub async fn join_session(
     State(state): State<SharedState>,
     Extension(user_id): Extension<String>,
+    Extension(Username(username)): Extension<Username>,
     Path(session_id): Path<Uuid>,
 ) -> Json<serde_json::Value> {
     let mut state = state.write().await;
     reply(
         state
-            .add_member(session_id, user_id, Role::Editor)
+            .add_member(session_id, user_id, username, Role::Editor)
             .map(|member_id| {
                 let member = state.members.get_member(session_id, member_id);
                 state.broadcast(session_id, json!({"type": "member.joined", "member": member}));

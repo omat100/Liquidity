@@ -1,6 +1,6 @@
 use axum::{extract::Request, http::StatusCode, middleware::Next, response::Response};
 // imported middleware from learning project
-use crate::auth::jwt::verify_token;
+use crate::auth::jwt::{Username, verify_token};
 
 pub async fn auth_middleware(mut request: Request, next: Next) -> Result<Response, StatusCode> {
     // Extract Bearer token, or ?token= for websockets since browsers can't set headers there
@@ -23,6 +23,7 @@ pub async fn auth_middleware(mut request: Request, next: Next) -> Result<Respons
     let claims = verify_token(&token).map_err(|_| StatusCode::UNAUTHORIZED)?;
 
     // Make authenticated user ID available to handlers
+    request.extensions_mut().insert(Username(claims.username));
     request.extensions_mut().insert(claims.sub);
 
     Ok(next.run(request).await)

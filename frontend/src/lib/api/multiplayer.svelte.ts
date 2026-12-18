@@ -3,7 +3,7 @@ import { gameStore, type SharedPark } from '#lib/stores/gameStore.svelte.js';
 
 /** Flask logs players in, the Rust server holds shared parks. */
 const AUTH_URL = (import.meta.env.VITE_AUTH_URL ?? 'http://localhost:6051').replace(/\/+$/, '');
-const ROOM_URL = (import.meta.env.VITE_ROOM_URL ?? 'http://localhost:7070').replace(/\/+$/, '');
+const ROOM_URL = (import.meta.env.VITE_ROOM_URL ?? 'http://localhost:7080').replace(/\/+$/, '');
 const TOKEN_KEY = 'markettwin-token';
 const SESSION_KEY = 'markettwin-session';
 
@@ -12,6 +12,7 @@ export type Role = 'Owner' | 'Editor' | 'Viewer';
 export interface Member {
 	member_id: string;
 	user_id: string;
+	username: string;
 	role: Role;
 }
 

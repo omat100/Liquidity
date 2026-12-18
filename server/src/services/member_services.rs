@@ -18,9 +18,10 @@ impl MemberService {
         &mut self,
         session_id: Uuid,
         user_id: String,
+        username: String,
         role: Role,
     ) -> Result<Uuid, String> {
-        let member = SessionMember::new(user_id, session_id, role);
+        let member = SessionMember::new(user_id, username, session_id, role);
         let member_id = member.member_id;
         self.members.entry(session_id).or_default().push(member);
 

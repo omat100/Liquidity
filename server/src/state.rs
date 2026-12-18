@@ -34,6 +34,7 @@ impl AppState {
         &mut self,
         session_id: Uuid,
         user_id: String,
+        username: String,
         role: Role,
     ) -> Result<Uuid, String> {
         let session = self
@@ -49,12 +50,17 @@ impl AppState {
         if self.members.is_member(session_id, &user_id) {
             return Err("User is already a member".to_string());
         }
-        self.members.add_member(session_id, user_id, role)
+        self.members.add_member(session_id, user_id, username, role)
     }
 
-    pub fn create_session(&mut self, user_id: String, name: String) -> Result<Uuid, String> {
+    pub fn create_session(
+        &mut self,
+        user_id: String,
+        username: String,
+        name: String,
+    ) -> Result<Uuid, String> {
         let session_id = self.sessions.create_session(user_id.clone(), name);
-        self.add_member(session_id, user_id, Role::Owner)?;
+        self.add_member(session_id, user_id, username, Role::Owner)?;
         self.rooms.insert(session_id, broadcast::channel(256).0);
         Ok(session_id)
     }
@@ -137,13 +143,14 @@ mod tests {
     #[test]
     fn creator_is_owner_and_users_join_once() {
         let mut state = AppState::new();
-        let session_id = state.create_session("a".to_string(), "park".to_string()).unwrap();
+        let session_id = state.create_session("a".to_string(), "Ann".to_string(), "park".to_string()).unwrap();
         let owner = state.members.get_member_by_user(session_id, "a").unwrap().clone();
         assert_eq!(owner.role, Role::Owner);
+        assert_eq!(owner.username, "Ann");
         assert!(state.rooms.contains_key(&session_id));
 
-        let b = state.add_member(session_id, "b".to_string(), Role::Viewer).unwrap();
-        assert!(state.add_member(session_id, "b".to_string(), Role::Viewer).is_err());
+        let b = state.add_member(session_id, "b".to_string(), "name".to_string(), Role::Viewer).unwrap();
+        assert!(state.add_member(session_id, "b".to_string(), "name".to_string(), Role::Viewer).is_err());
         assert!(!state.permissions.can_edit(&state.members, session_id, b));
         assert!(state.change_role(session_id, owner.member_id, b, Role::Editor).is_ok());
         assert!(state.permissions.can_edit(&state.members, session_id, b));
@@ -153,15 +160,15 @@ mod tests {
     #[test]
     fn full_and_ended_sessions_refuse_players() {
         let mut state = AppState::new();
-        let session_id = state.create_session("a".to_string(), "park".to_string()).unwrap();
+        let session_id = state.create_session("a".to_string(), "Ann".to_string(), "park".to_string()).unwrap();
         for i in 1..8 {
-            state.add_member(session_id, i.to_string(), Role::Editor).unwrap();
+            state.add_member(session_id, i.to_string(), "name".to_string(), Role::Editor).unwrap();
         }
-        assert!(state.add_member(session_id, "late".to_string(), Role::Editor).is_err());
+        assert!(state.add_member(session_id, "late".to_string(), "name".to_string(), Role::Editor).is_err());
 
-        let other = state.create_session("a".to_string(), "park 2".to_string()).unwrap();
+        let other = state.create_session("a".to_string(), "Ann".to_string(), "park 2".to_string()).unwrap();
         let owner = state.members.get_member_by_user(other, "a").unwrap().member_id;
         state.end_session(other, owner).unwrap();
-        assert!(state.add_member(other, "b".to_string(), Role::Editor).is_err());
+        assert!(state.add_member(other, "b".to_string(), "name".to_string(), Role::Editor).is_err());
     }
 }
