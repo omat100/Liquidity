@@ -10,3 +10,8 @@
 200 GET /_app/env.js
 304 GET /?scene=updated
 304 GET /_app/env.js
+304 GET /
+304 GET /_app/env.js
+10:51:24 pm [vite] (client) hmr update /src/lib/components/FairCanvas3D.svelte
+10:51:48 pm [vite] (client) hmr update /src/lib/components/FairCanvas3D.svelte
+10:59:42 pm [vite] (client) hmr update /src/lib/components/FairCanvas3D.svelte
