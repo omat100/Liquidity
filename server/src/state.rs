@@ -16,6 +16,7 @@ pub struct AppState {
     pub permissions: PermissionService,
     pub rooms: HashMap<Uuid, broadcast::Sender<String>>, // session id -> live channel of its players
     pub engines: HashMap<Uuid, Engine>,                  // session id -> its running simulation
+    pub online: HashMap<Uuid, Vec<Uuid>>,                // session id -> members connected right now
 }
 
 impl AppState {
@@ -26,6 +27,7 @@ impl AppState {
             permissions: PermissionService::new(),
             rooms: HashMap::new(),
             engines: HashMap::new(),
+            online: HashMap::new(),
         }
     }
     pub fn add_member(
