@@ -14,6 +14,7 @@ export interface SizeDimensions {
 export type SizeDefaults = Record<Size, SizeDimensions>;
 
 export interface PlacedBuilding {
+	catalogKey?: string;
 	id: string;
 	buildingType: BuildingType;
 	size: Size;
@@ -61,6 +62,7 @@ export interface FairLayout {
 }
 
 export interface PaletteDragPayload {
+	catalogKey?: string;
 	buildingType: BuildingType;
 	size: Size;
 	label: string;
@@ -75,6 +77,7 @@ export interface UltraLargeWarning {
 }
 
 export interface SimulationPayload {
+	obstacles?: Array<{ id: string; x: number; z: number; widthM: number; depthM: number }>;
 	visitorCount?: number;
 	restrictedAreas?: Array<{ id: string; x: number; z: number; widthM: number; lengthM: number }>;
 	allowedAreas?: Array<{ id: string; x: number; z: number; widthM: number; lengthM: number }>;

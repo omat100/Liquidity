@@ -1,3 +1,4 @@
+import { getGameItem, getItemFootprint } from '#lib/data/gameCatalog.js';
 import type {
 	DistanceUnit,
 	FairLayout,
@@ -54,9 +55,11 @@ export function snapToGrid(valueM: number, step = GRID_SNAP_M): number {
 }
 
 export function getBuildingFootprint(
-	building: Pick<PlacedBuilding, 'size'>,
+	building: Pick<PlacedBuilding, 'size' | 'catalogKey'>,
 	sizeDefaults: SizeDefaults
 ): { widthM: number; depthM: number } {
+	const item = building.catalogKey && getGameItem(building.catalogKey);
+	if (item) return getItemFootprint(item, building.size === 'ultraLarge' ? 'large' : building.size);
 	return sizeDefaults[building.size];
 }
 
