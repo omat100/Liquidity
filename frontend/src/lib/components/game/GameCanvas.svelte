@@ -3,6 +3,7 @@
 	import * as THREE from 'three';
 	import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
 	import { ASSETS } from '#lib/data/assetMapping.js';
+	import { createFairGround } from '../fairGround.js';
 	import { GAME_ITEMS, getGameItem, getItemFootprint } from '#lib/data/gameCatalog.js';
 	import { gameStore, GATE_TILE, lineRect, PARK_SIZE_M, TILE_M, type ParkItem } from '#lib/stores/gameStore.svelte.js';
 	import {
@@ -44,7 +45,6 @@
 	const built = new Map<string, { item: ParkItem; model: ItemModel; time: number }>();
 	const broken = $derived(gameStore.items.filter((item) => gameStore.isBroken(item.id)));
 	const signs: Record<string, HTMLElement | null> = $state({});
-	let grid: THREE.GridHelper;
 	let ring: THREE.Mesh;
 	let tileCursor: THREE.Mesh;
 	const ghostMaterial = new THREE.MeshLambertMaterial({ color: '#4ade80', transparent: true, opacity: 0.62, depthWrite: false });
@@ -207,7 +207,6 @@
 	function updateGhost(placing = gameStore.placing) {
 		const def = placing ? getGameItem(placing.key)! : null;
 		const at = pointer.inside && def ? groundAt(pointer.x, pointer.y) : null;
-		grid.visible = !!def;
 		tileCursor.visible = !!def?.tile && !!at;
 		ghostGroup.visible = !!def && !def.tile && !!at;
 		if (!def || !placing || !at) return;
@@ -312,9 +311,9 @@
 	function buildWorld(baked: BakedImages) {
 		scene.background = new THREE.Color('#d5e6f2');
 		scene.fog = new THREE.Fog('#d5e6f2', 120, 230);
-		scene.add(new THREE.HemisphereLight('#eef6ff', '#b9c9de', 1.9));
-		const sun = new THREE.DirectionalLight('#fff4e0', 2.2);
-		sun.position.set(-34, 52, 26);
+		scene.add(new THREE.AmbientLight('#e6f2ff', 1.6));
+		const sun = new THREE.DirectionalLight('#fff2d9', 2.2);
+		sun.position.set(-28, 55, 24);
 		sun.castShadow = true;
 		sun.shadow.mapSize.set(2048, 2048);
 		Object.assign(sun.shadow.camera, { left: -42, right: 42, top: 42, bottom: -42, near: 1, far: 140 });
@@ -331,12 +330,7 @@
 			map.repeat.set(repeat, repeat);
 			return map;
 		};
-		const ground = new THREE.Mesh(
-			new THREE.PlaneGeometry(420, 420).rotateX(-Math.PI / 2),
-			new THREE.MeshLambertMaterial({ map: texture(baked.snow, 420 / 30) })
-		);
-		ground.receiveShadow = true;
-		scene.add(ground);
+		scene.add(createFairGround(PARK_SIZE_M, PARK_SIZE_M, 6));
 
 		for (const [shape, image] of Object.entries(baked.paths)) {
 			tileMaterials.set(
@@ -345,11 +339,6 @@
 			);
 		}
 
-		grid = new THREE.GridHelper(PARK_SIZE_M, PARK_SIZE_M / 2, '#7fa6c4', '#a9c4d8');
-		grid.position.y = 0.04;
-		grid.material.transparent = true;
-		grid.material.opacity = 0.6;
-		scene.add(grid);
 
 		const plane = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
 		ring = new THREE.Mesh(
