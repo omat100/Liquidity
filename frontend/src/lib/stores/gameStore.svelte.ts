@@ -93,10 +93,32 @@ function tileRect(tile: string): Rect {
 	return { x1: cx * TILE_M, z1: cz * TILE_M, x2: (cx + 1) * TILE_M, z2: (cz + 1) * TILE_M };
 }
 
+const LAST_TILE = PARK_SIZE_M / TILE_M - 1;
+
+/** Which side of the park a fence tile is on, top and bottom first at the corners. */
+export function gateSide(tile: string): 'n' | 's' | 'e' | 'w' | null {
+	const [cx, cz] = tile.split(',').map(Number);
+	if (cz === LAST_TILE) return 's';
+	if (cz === 0) return 'n';
+	if (cx === LAST_TILE) return 'e';
+	if (cx === 0) return 'w';
+	return null;
+}
+
+/** Where visitors come in and go out at a gate, just inside the fence. */
+function gatePoint(tile: string): { x: number; z: number } {
+	const [cx, cz] = tile.split(',').map(Number);
+	const side = gateSide(tile);
+	return {
+		x: side === 'e' ? PARK_SIZE_M - 0.8 : side === 'w' ? 0.8 : (cx + 0.5) * TILE_M,
+		z: side === 's' ? PARK_SIZE_M - 0.8 : side === 'n' ? 0.8 : (cz + 0.5) * TILE_M
+	};
+}
+
 const gateRect: Rect = { x1: 23, z1: PARK_SIZE_M - 4, x2: 29, z2: PARK_SIZE_M };
 
 function emptyPark(): SavedPark {
-	return { items: [], tiles: { [GATE_TILE]: 'path' }, stats: {}, coins: START_COINS };
+	return { items: [], tiles: { [GATE_TILE]: 'gate' }, stats: {}, coins: START_COINS };
 }
 
 function loadPark(): SavedPark {
@@ -109,7 +131,7 @@ function loadPark(): SavedPark {
 			items: saved.items.filter(
 				(item) => getGameItem(item.key) && Number.isFinite(item.x) && Number.isFinite(item.z)
 			),
-			tiles: { ...saved.tiles, [GATE_TILE]: 'path' },
+			tiles: { ...saved.tiles, [GATE_TILE]: 'gate' },
 			stats: saved.stats ?? {},
 			coins: Math.max(0, saved.coins),
 			mechanics: Math.max(0, Math.min(MECHANICS.max, Math.floor(saved.mechanics ?? 0) || 0))
@@ -180,6 +202,16 @@ class GameStore {
 	private unpaidSeconds = 0;
 	private lastStaffCheck = 0;
 	private changed = false;
+
+	gates = $derived(
+		Object.keys(this.tiles)
+			.filter((tile) => this.tiles[tile] === 'gate')
+			.map(gatePoint)
+	);
+	/** Visitors and mechanics on their way out. */
+	private leaving = new Set<string>();
+	/** Lines each visitor has been through, and how many they came for. */
+	private visits = new Map<string, { count: number; inLine: boolean; wants: number }>();
 
 	selected = $derived(this.items.find((item) => item.id === this.selectedId) ?? null);
 	wantedVisitors = $derived(
@@ -288,7 +320,19 @@ class GameStore {
 		this.visitors = 0;
 		this.lines = {};
 		this.repairs = {};
+		this.leaving.clear();
+		this.visits.clear();
 	};
+
+	/** Walks someone to the nearest gate, the server takes them away there. */
+	private sendOut(agent: BackendAgentFrame) {
+		const away = (gate: { x: number; z: number }) => Math.hypot(gate.x - agent.x, gate.z - agent.z);
+		const gate = this.gates.reduce((best, other) => (away(other) < away(best) ? other : best));
+		this.leaving.add(agent.id);
+		simulationAdapter
+			.command('user.leave', { id: agent.id, x: gate.x, y: gate.z })
+			.catch(() => this.leaving.delete(agent.id));
+	}
 
 	private handleFrame = (frame: SimulationFrame) => {
 		if (!this.live) return;
@@ -304,6 +348,21 @@ class GameStore {
 		}
 		if (JSON.stringify(lines) !== JSON.stringify(this.lines)) this.lines = lines;
 		if (this.guest) return;
+
+		// visitors go home after the attractions they came for
+		const here = new Set(frame.agents.map((agent) => agent.id));
+		for (const id of this.leaving) if (!here.has(id)) this.leaving.delete(id);
+		for (const id of this.visits.keys()) if (!here.has(id)) this.visits.delete(id);
+		for (const agent of visitors) {
+			const inLine = agent.state === 'arrived' && !!agent.buildingId;
+			const seen = this.visits.get(agent.id) ?? { count: 0, inLine: false, wants: 3 + Math.floor(Math.random() * 4) };
+			if (seen.inLine && !inLine) seen.count++;
+			seen.inLine = inLine;
+			this.visits.set(agent.id, seen);
+			if (seen.count >= seen.wants && !inLine && agent.state !== 'leaving' && !this.leaving.has(agent.id)) {
+				this.sendOut(agent);
+			}
+		}
 
 		for (const item of this.items) {
 			const served = frame.served?.[item.id];
@@ -415,7 +474,9 @@ class GameStore {
 
 		const broken = this.items.filter((item) => this.isBroken(item.id));
 		const brokenIds = new Set<string | null | undefined>(broken.map((item) => item.id));
-		const staff = this.agents.filter(isMechanic);
+		const staff = this.agents.filter(
+			(agent) => isMechanic(agent) && !this.leaving.has(agent.id) && agent.state !== 'leaving'
+		);
 		const free = staff.filter((agent) => !brokenIds.has(agent.buildingId));
 		if (staff.length < this.mechanics) {
 			this.send('user.add', {
@@ -425,8 +486,7 @@ class GameStore {
 				staff: true
 			});
 		} else if (staff.length > this.mechanics) {
-			const leaving = free[0] ?? staff[0];
-			simulationAdapter.command('user.remove', { id: leaving.id }).catch(() => {});
+			this.sendOut(free[0] ?? staff[0]);
 			return;
 		}
 
@@ -449,20 +509,23 @@ class GameStore {
 		}
 	}
 
-	/** Visitors trickle in through the gate until the park is as busy as it deserves. */
+	/** Visitors trickle in through the gates until the park is as busy as it deserves. */
 	private updateVisitors() {
 		if (!this.live || this.paused || this.guest) return;
-		const visitors = this.agents.filter((agent) => !isMechanic(agent));
+		const visitors = this.agents.filter(
+			(agent) => !isMechanic(agent) && !this.leaving.has(agent.id) && agent.state !== 'leaving'
+		);
 		if (visitors.length < this.wantedVisitors) {
+			const gate = this.gates[Math.floor(Math.random() * this.gates.length)];
 			this.send('user.add', {
 				id: `visitor-${Date.now().toString(36)}-${this.nextVisitor++}`,
-				x: PARK_SIZE_M / 2 - 1 + Math.random() * 2,
-				y: PARK_SIZE_M - 0.8
+				x: gate.x - 1 + Math.random() * 2,
+				y: gate.z - 1 + Math.random() * 2
 			});
 		} else if (visitors.length > this.wantedVisitors) {
+			// someone in a line goes a little later, when they are done
 			const leaving = visitors.find((agent) => agent.state !== 'arrived');
-			// they may have joined a line in the meantime, then the next one leaves
-			if (leaving) simulationAdapter.command('user.remove', { id: leaving.id }).catch(() => {});
+			if (leaving) this.sendOut(leaving);
 		}
 	}
 
@@ -654,7 +717,8 @@ class GameStore {
 		this.changed = true;
 	}
 
-	canPaint(tile: string): boolean {
+	canPaint(tile: string, kind?: TileKind | 'erase'): boolean {
+		if (kind === 'gate' && !gateSide(tile)) return false;
 		const rect = tileRect(tile);
 		if (rect.x1 < 0 || rect.z1 < 0 || rect.x2 > PARK_SIZE_M || rect.z2 > PARK_SIZE_M) return false;
 		return !this.items.some((item) =>
@@ -672,7 +736,7 @@ class GameStore {
 			const { [tile]: _removed, ...tiles } = this.tiles;
 			this.tiles = tiles;
 		} else {
-			if (!this.canPaint(tile) || !this.pay(getGameItem(kind)!.price)) return;
+			if (!this.canPaint(tile, kind) || !this.pay(getGameItem(kind)!.price)) return;
 			this.tiles = { ...this.tiles, [tile]: kind };
 		}
 		this.coins += refund;

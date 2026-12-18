@@ -79,6 +79,32 @@ export function createSign(text: string, color: string, widthM: number, heightM:
 }
 
 /** Warming tent: no model exists, so it is built from simple shapes. */
+/** The park's gate: two red pillars with snowy roofs, the main one also has the park's name. */
+export function createGate(sign: string | null): THREE.Group {
+	const gate = new THREE.Group();
+	const red = new THREE.MeshLambertMaterial({ color: '#d8403a' });
+	const snowy = new THREE.MeshLambertMaterial({ color: '#ffffff' });
+	for (const sx of [-3, 3]) {
+		const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.8, 4, 0.8), red);
+		pillar.position.set(sx, 2, 0);
+		const roof = new THREE.Mesh(new THREE.ConeGeometry(0.85, 1, 4), snowy);
+		roof.position.set(sx, 4.5, 0);
+		roof.rotation.y = Math.PI / 4;
+		gate.add(pillar, roof);
+	}
+	if (sign) {
+		const board = createSign(sign, '#d8403a', 6, 1.1);
+		board.position.y = 3.7;
+		gate.add(board);
+	} else {
+		const beam = new THREE.Mesh(new THREE.BoxGeometry(6.8, 0.5, 0.5), red);
+		beam.position.y = 3.6;
+		gate.add(beam);
+	}
+	gate.traverse((child) => (child.castShadow = true));
+	return gate;
+}
+
 function createTent(w: number, d: number): THREE.Group {
 	const group = new THREE.Group();
 	const wood = lambert('#8a5a34');
@@ -478,7 +504,8 @@ export function bakeImages(
 		if (def.tile === 'erase') continue;
 		let object: THREE.Object3D;
 		let direction = new THREE.Vector3(0.6, 0.5, 1);
-		if (def.tile) {
+		if (def.tile === 'gate') object = createGate(null);
+		else if (def.tile) {
 			object = getModel(def.url) ?? new THREE.Group();
 			direction = new THREE.Vector3(0.7, 1, 1);
 		} else object = createItemModel(def, def.size ?? 'small').group;

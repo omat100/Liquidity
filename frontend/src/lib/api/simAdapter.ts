@@ -510,7 +510,7 @@ export const simulationAdapter: SimulationBackendAdapter = {
 
 	async loadPark(items) {
 		const before = await clearServer();
-		if ((before.version ?? 1) < 2) throw new Error('old-server');
+		if ((before.version ?? 1) < 3) throw new Error('old-server');
 		await requestAll(items.map((item) => [`${item.type}.add`, item.payload]));
 		await backend.request('simulation.start');
 	},

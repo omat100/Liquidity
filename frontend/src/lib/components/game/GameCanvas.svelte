@@ -4,11 +4,11 @@
 	import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
 	import { ASSETS } from '#lib/data/assetMapping.js';
 	import { GAME_ITEMS, getGameItem, getItemFootprint } from '#lib/data/gameCatalog.js';
-	import { gameStore, GATE_TILE, lineRect, PARK_SIZE_M, TILE_M, type ParkItem } from '#lib/stores/gameStore.svelte.js';
+	import { gameStore, GATE_TILE, gateSide, lineRect, PARK_SIZE_M, TILE_M, type ParkItem } from '#lib/stores/gameStore.svelte.js';
 	import {
 		bakeImages,
+		createGate,
 		createItemModel,
-		createSign,
 		getModel,
 		getPathShape,
 		getVisitorPoses,
@@ -36,9 +36,12 @@
 	const itemsGroup = new THREE.Group();
 	const plantsGroup = new THREE.Group();
 	const tilesGroup = new THREE.Group();
+	const fenceGroup = new THREE.Group();
+	const fenceWood = new THREE.MeshLambertMaterial({ color: '#8a5f3c' });
+	const fenceSnow = new THREE.MeshLambertMaterial({ color: '#ffffff' });
 	const ghostGroup = new THREE.Group();
 	const crowdGroup = new THREE.Group();
-	scene.add(itemsGroup, plantsGroup, tilesGroup, ghostGroup, crowdGroup);
+	scene.add(itemsGroup, plantsGroup, tilesGroup, fenceGroup, ghostGroup, crowdGroup);
 
 	/** time only runs while the ride does */
 	const built = new Map<string, { item: ParkItem; model: ItemModel; time: number }>();
@@ -65,7 +68,10 @@
 	});
 	$effect(() => {
 		const { tiles } = gameStore;
-		if (ready) rebuildTiles(tiles);
+		if (ready) {
+			rebuildTiles(tiles);
+			rebuildFence(tiles);
+		}
 	});
 	$effect(() => {
 		const { placing, items, tiles, coins } = gameStore;
@@ -145,10 +151,12 @@
 		for (const [tile, kind] of Object.entries(tiles)) {
 			const [cx, cz] = tile.split(',').map(Number);
 			const has = (dx: number, dz: number) => !!tiles[`${cx + dx},${cz + dz}`];
+			// a gate's path leads outside
+			const out = kind === 'gate' ? gateSide(tile) : null;
 			const [shape, turn] =
 				kind === 'plaza'
 					? (['plaza', 0] as const)
-					: getPathShape(has(0, -1), has(1, 0), has(0, 1) || tile === GATE_TILE, has(-1, 0));
+					: getPathShape(has(0, -1) || out === 'n', has(1, 0) || out === 'e', has(0, 1) || out === 's', has(-1, 0) || out === 'w');
 			const matrix = new THREE.Matrix4()
 				.makeTranslation((cx + 0.5) * TILE_M - HALF, 0.02, (cz + 0.5) * TILE_M - HALF)
 				.multiply(new THREE.Matrix4().makeRotationY(turn))
@@ -164,6 +172,69 @@
 			mesh.frustumCulled = false;
 			tilesGroup.add(mesh);
 		}
+	}
+
+	/** The fence around the park, open at every gate, and the gates other than the main one. */
+	function rebuildFence(tiles: typeof gameStore.tiles) {
+		fenceGroup.clear();
+		// gaps along each side, in metres from the side's start
+		const gaps: Record<string, Array<{ centre: number; main: boolean }>> = { n: [], s: [], e: [], w: [] };
+		for (const [tile, kind] of Object.entries(tiles)) {
+			const side = kind === 'gate' ? gateSide(tile) : null;
+			if (!side) continue;
+			const [cx, cz] = tile.split(',').map(Number);
+			gaps[side].push({ centre: ((side === 'n' || side === 's' ? cx : cz) + 0.5) * TILE_M, main: tile === GATE_TILE });
+			if (tile === GATE_TILE) continue;
+			const gate = createGate(null);
+			gate.scale.setScalar(0.62);
+			const along = (side === 'n' || side === 's' ? cx : cz) * TILE_M + TILE_M / 2 - HALF;
+			if (side === 'n' || side === 's') gate.position.set(along, 0, side === 's' ? HALF : -HALF);
+			else {
+				gate.position.set(side === 'e' ? HALF : -HALF, 0, along);
+				gate.rotation.y = Math.PI / 2;
+			}
+			fenceGroup.add(gate);
+		}
+
+		const posts: THREE.Vector3[] = [];
+		const at = (side: string, s: number) =>
+			side === 'n' ? new THREE.Vector3(s - HALF, 0, -HALF)
+				: side === 's' ? new THREE.Vector3(s - HALF, 0, HALF)
+				: side === 'w' ? new THREE.Vector3(-HALF, 0, s - HALF)
+				: new THREE.Vector3(HALF, 0, s - HALF);
+		for (const side of ['n', 's', 'e', 'w']) {
+			// the main gate is wider than the others
+			const open: Array<[number, number, number]> = gaps[side].map(({ centre, main }) => [centre - (main ? 4 : 2.4), centre + (main ? 4 : 2.4), main ? 2.5 : 1.9]);
+			for (let s = 0; s <= PARK_SIZE_M; s += 2) {
+				if (!open.some(([, , half], i) => Math.abs(s - gaps[side][i].centre) <= half)) posts.push(at(side, s));
+			}
+			// rails between the gaps
+			let start = 0;
+			for (const [from, to] of [...open].sort((a, b) => a[0] - b[0]).concat([[PARK_SIZE_M, PARK_SIZE_M, 0]])) {
+				if (from > start) {
+					const a = at(side, start), b = at(side, from);
+					for (const y of [0.45, 0.85]) {
+						const rail = new THREE.Mesh(
+							new THREE.BoxGeometry(Math.abs(b.x - a.x) || 0.08, 0.12, Math.abs(b.z - a.z) || 0.08),
+							fenceWood
+						);
+						rail.position.set((a.x + b.x) / 2, y, (a.z + b.z) / 2);
+						rail.castShadow = true;
+						fenceGroup.add(rail);
+					}
+				}
+				start = Math.max(start, to);
+			}
+		}
+		const post = new THREE.InstancedMesh(new THREE.BoxGeometry(0.2, 1.1, 0.2), fenceWood, posts.length);
+		const cap = new THREE.InstancedMesh(new THREE.BoxGeometry(0.28, 0.12, 0.28), fenceSnow, posts.length);
+		posts.forEach((spot, i) => {
+			post.setMatrixAt(i, new THREE.Matrix4().makeTranslation(spot.x, 0.55, spot.z));
+			cap.setMatrixAt(i, new THREE.Matrix4().makeTranslation(spot.x, 1.15, spot.z));
+		});
+		post.castShadow = true;
+		fenceGroup.add(post, cap);
+		renderer.shadowMap.needsUpdate = true;
 	}
 
 	function groundAt(clientX: number, clientY: number): { x: number; z: number } | null {
@@ -216,7 +287,7 @@
 			const cx = Math.floor(at.x / TILE_M);
 			const cz = Math.floor(at.z / TILE_M);
 			const tile = `${cx},${cz}`;
-			const good = def.tile === 'erase' ? !!gameStore.tiles[tile] && tile !== GATE_TILE : gameStore.canPaint(tile);
+			const good = def.tile === 'erase' ? !!gameStore.tiles[tile] && tile !== GATE_TILE : gameStore.canPaint(tile, def.tile);
 			tileCursor.position.set((cx + 0.5) * TILE_M - HALF, 0.06, (cz + 0.5) * TILE_M - HALF);
 			plateMaterial.color.set(good ? '#4ade80' : '#f87171');
 			return;
@@ -360,56 +431,9 @@
 		tileCursor.scale.set(TILE_M, 1, TILE_M);
 		scene.add(ring, tileCursor);
 
-		// wooden fence with an opening at the gate
-		const wood = new THREE.MeshLambertMaterial({ color: '#8a5f3c' });
-		const snowy = new THREE.MeshLambertMaterial({ color: '#ffffff' });
-		const posts: THREE.Vector3[] = [];
-		for (let i = 0; i <= PARK_SIZE_M; i += 2) {
-			const at = i - HALF;
-			posts.push(new THREE.Vector3(at, 0, -HALF), new THREE.Vector3(-HALF, 0, at), new THREE.Vector3(HALF, 0, at));
-			if (Math.abs(at) > 2.5) posts.push(new THREE.Vector3(at, 0, HALF));
-		}
-		const post = new THREE.InstancedMesh(new THREE.BoxGeometry(0.2, 1.1, 0.2), wood, posts.length);
-		const cap = new THREE.InstancedMesh(new THREE.BoxGeometry(0.28, 0.12, 0.28), snowy, posts.length);
-		posts.forEach((at, i) => {
-			post.setMatrixAt(i, new THREE.Matrix4().makeTranslation(at.x, 0.55, at.z));
-			cap.setMatrixAt(i, new THREE.Matrix4().makeTranslation(at.x, 1.15, at.z));
-		});
-		post.castShadow = true;
-		scene.add(post, cap);
-		const side = HALF - 4;
-		const rails: Array<[number, number, number, number]> = [
-			[0, -HALF, PARK_SIZE_M, 0],
-			[-HALF, 0, 0, PARK_SIZE_M],
-			[HALF, 0, 0, PARK_SIZE_M],
-			[-(4 + side / 2), HALF, side, 0],
-			[4 + side / 2, HALF, side, 0]
-		];
-		for (const [x, z, w, d] of rails) {
-			for (const y of [0.45, 0.85]) {
-				const rail = new THREE.Mesh(new THREE.BoxGeometry(w || 0.08, 0.12, d || 0.08), wood);
-				rail.position.set(x, y, z);
-				rail.castShadow = true;
-				scene.add(rail);
-			}
-		}
-
-		// entrance gate
-		const gate = new THREE.Group();
-		const red = new THREE.MeshLambertMaterial({ color: '#d8403a' });
-		for (const sx of [-3, 3]) {
-			const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.8, 4, 0.8), red);
-			pillar.position.set(sx, 2, 0);
-			const roof = new THREE.Mesh(new THREE.ConeGeometry(0.85, 1, 4), snowy);
-			roof.position.set(sx, 4.5, 0);
-			roof.rotation.y = Math.PI / 4;
-			gate.add(pillar, roof);
-		}
-		const sign = createSign('WINTER PARK', '#d8403a', 6, 1.1);
-		sign.position.y = 3.7;
-		gate.add(sign);
+		// entrance gate, the fence around it follows the gates in rebuildFence
+		const gate = createGate('WINTER PARK');
 		gate.position.z = HALF;
-		gate.traverse((child) => (child.castShadow = true));
 		scene.add(gate);
 
 		// path from the gate into the distance
