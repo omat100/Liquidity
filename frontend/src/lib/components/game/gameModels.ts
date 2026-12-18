@@ -162,7 +162,18 @@ export function createItemModel(def: GameItemDef, size: GameSize): ItemModel {
 	let animate: ItemModel['animate'] = null;
 	const source = getModel(def.url);
 
-	if (def.key === 'heater') group.add(createTent(widthM, depthM));
+	if (def.key === 'gate') {
+		const red = lambert('#d8403a');
+		const snow = lambert('#ffffff');
+		for (const x of [-widthM / 2 + 0.4, widthM / 2 - 0.4]) {
+			part(group, new THREE.BoxGeometry(0.8, 4, 0.8), red, x, 2, 0);
+			part(group, new THREE.ConeGeometry(0.85, 1, 4), snow, x, 4.5, 0);
+		}
+		const sign = createSign('WINTER PARK', '#d8403a', widthM, 1.1);
+		sign.position.y = 3.7;
+		group.add(sign);
+	}
+	else if (def.key === 'heater') group.add(createTent(widthM, depthM));
 	else if (def.key === 'stage') group.add(createStage(widthM, depthM));
 	else if (!source) {
 		part(group, new THREE.BoxGeometry(widthM, 2, depthM), lambert('#b98a5a'), 0, 1, 0);

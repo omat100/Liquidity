@@ -16,9 +16,16 @@
 
 <header class="bar">
 	<nav class="modes" aria-label="Editor, Simulate or Game mode">
-		<button type="button" onclick={() => fairStore.setMode('edit')}>Edit Layout</button>
+		<button type="button" class:active={gameStore.editingLayout} onclick={() => {
+			gameStore.editingLayout = !gameStore.editingLayout;
+			gameStore.cancel();
+			gameStore.category = null;
+		}}>{gameStore.editingLayout ? 'Finish Editing' : 'Edit Layout'}</button>
 		<button type="button" onclick={() => fairStore.setMode('simulate')}>Simulate</button>
-		<button type="button" class="active" aria-current="page">Game</button>
+		<button type="button" class:active={!gameStore.editingLayout} onclick={() => {
+			gameStore.editingLayout = false;
+			gameStore.cancel();
+		}}>Game</button>
 	</nav>
 
 	<div class="stats">
