@@ -199,7 +199,7 @@ namespace networking {
                 entry["state"] = person->hasArrived() ? "arrived" : "moving";
             } else {
                 entry["targetBuildingId"] = nullptr;
-                entry["state"] = "idle";
+                entry["state"] = person->isLeaving() ? "leaving" : "idle";
             }
             users.push_back(std::move(entry));
         }
@@ -275,7 +275,7 @@ namespace networking {
         state["openAreas"] = std::move(areaArray);
 
         // raise when a page needs something an older server can't do
-        state["version"] = 2;
+        state["version"] = 3;
 
         boost::json::array obstacleArray;
         for (const auto& obstacle : obstacles) {
@@ -303,6 +303,14 @@ namespace networking {
         ai::ShopManager::getInstance().update(dt);
         ai::CrowdManager::getInstance().update(dt, walkways, visiblePeople());
         ai::CrowdManager::getInstance().assignRandomShops(walkways);
+        // people who reached their gate have left the park
+        auto& crowd = ai::CrowdManager::getInstance();
+        for (size_t i = crowd.getPeople().size(); i-- > 0;) {
+            const object::People* person = crowd.getPeople()[i].get();
+            if (!person || !person->isLeaving() || !person->hasArrived()) continue;
+            userById.erase(person->getId());
+            crowd.transferPerson(i);
+        }
         const auto people = visiblePeople();
         ++tickCount;
         ++seq;
@@ -343,6 +351,8 @@ namespace networking {
             message += ",\"state\":";
             if (target) {
                 message += person->hasArrived() ? "\"arrived\"" : "\"moving\"";
+            } else if (person->isLeaving()) {
+                message += "\"leaving\"";
             } else {
                 message += "\"idle\"";
             }
@@ -468,6 +478,22 @@ namespace networking {
                 ai::CrowdManager::getInstance().transferPerson(index);
                 userById.erase(it);
                 return updated("user.remove", requestId);
+            }
+
+            if (type == "user.leave") {
+                const std::string id = stringOr(*payload, "userId", stringOr(*payload, "id"));
+                auto it = userById.find(id);
+                if (it == userById.end()) return error(requestId, "User not found");
+                const auto& people = ai::CrowdManager::getInstance().getPeople();
+                size_t index = people.size();
+                for (size_t i = 0; i < people.size(); ++i) {
+                    if (people[i].get() == it->second) { index = i; break; }
+                }
+                if (index == people.size()) return error(requestId, "User is not in the crowd");
+                const math::Vector2 gate{static_cast<float>(numberOr(*payload, "x", 0.0)),
+                                         static_cast<float>(numberOr(*payload, "y", 0.0))};
+                ai::CrowdManager::getInstance().sendOut(index, walkways.getNearestFree(gate), walkways);
+                return updated("user.leave", requestId);
             }
 
             if (type == "user.assignShop") {

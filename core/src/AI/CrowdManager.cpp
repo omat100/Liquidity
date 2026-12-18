@@ -81,12 +81,9 @@ namespace ai{
         people.erase(people.begin() + index);
         return person;
     }
-    void CrowdManager::assignShop(size_t index, object::Building* building, const navigation::Road& road) {
-        if (index >= people.size() || !people[index] || !building) return;
-
-        object::People* person = people[index].get();
-        const math::Vector2 start = person->getPosition();
-        const math::Vector2 destination = building->getEntrance();
+    // the way from start to destination around everything in between
+    static std::vector<math::Vector2> routeTo(const math::Vector2& start, const math::Vector2& destination,
+                                              const navigation::Road& road) {
         std::vector<math::Vector2> route;
 
         if (!road.isClear(start, destination)) {
@@ -100,7 +97,17 @@ namespace ai{
         }
 
         if (route.empty()) route.push_back(destination);
-        person->assignBuilding(building, std::move(route));
+        return route;
+    }
+    void CrowdManager::assignShop(size_t index, object::Building* building, const navigation::Road& road) {
+        if (index >= people.size() || !people[index] || !building) return;
+        object::People* person = people[index].get();
+        person->assignBuilding(building, routeTo(person->getPosition(), building->getEntrance(), road));
+    }
+    void CrowdManager::sendOut(size_t index, const math::Vector2& gate, const navigation::Road& road) {
+        if (index >= people.size() || !people[index]) return;
+        object::People* person = people[index].get();
+        person->leaveBy(routeTo(person->getPosition(), gate, road));
     }
     void CrowdManager::assignRandomShop(size_t index, const navigation::Road& road) {
         object::Building* building = ShopManager::getInstance().getRandomShop();
@@ -109,7 +116,7 @@ namespace ai{
     }
     void CrowdManager::assignRandomShops(const navigation::Road& road) {
         for (size_t i = 0; i < people.size(); ++i) {
-            if (!people[i]) continue;
+            if (!people[i] || people[i]->isLeaving()) continue;
 
             if (people[i]->getTarget() != nullptr &&
                 !ShopManager::getInstance().contains(people[i]->getTarget())) {
@@ -128,6 +135,10 @@ namespace ai{
             object::People* person = people[i].get();
             const bool inside = ShopManager::getInstance().isInsideShop(person->getPosition());
             if (inside) person->setPosition(road.getNearestFree(person->getPosition()));
+            if (person->isLeaving()) {
+                if (!person->hasArrived()) sendOut(i, person->getGoal(), road);
+                continue;
+            }
 
             object::Building* building = person->getTarget();
             if (!ShopManager::getInstance().contains(building)) continue;

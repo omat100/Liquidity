@@ -14,6 +14,15 @@ namespace object {
         state = waypoints.empty() ? State::Arrived : State::Moving;
     }
 
+    // walks to a gate, no building at the end
+    void People::leaveBy(std::vector<math::Vector2> route) {
+        target = nullptr;
+        leaving = true;
+        waypoints = std::move(route);
+        waypointIndex = 0;
+        state = waypoints.empty() ? State::Arrived : State::Moving;
+    }
+
     void People::clearTarget() {
         target = nullptr;
         state = State::Idle;

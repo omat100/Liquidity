@@ -23,6 +23,7 @@ namespace object {
             float side = 1.0f;
             bool squeezing = false;
             bool staff = false;
+            bool leaving = false; // on the way out through a gate
             float stuckTimer = 0.0f;
             math::Vector2 stuckPosition{0.f, 0.f};
 
@@ -32,6 +33,8 @@ namespace object {
 
             void assignBuilding(Building* building, std::vector<math::Vector2> route);
             void clearTarget();
+            void leaveBy(std::vector<math::Vector2> route);
+            bool isLeaving() const { return leaving; }
             void update(float dt);
             void walkTo(const math::Vector2& spot, float dt);
             bool isStuck(float dt);

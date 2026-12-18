@@ -31,6 +31,7 @@ namespace ai {
             const std::vector<std::unique_ptr<object::People>>& getPeople() const { return people; }
             void assignShop(size_t index, object::Building* building, const navigation::Road& road);
             void assignRandomShop(size_t index, const navigation::Road& road);
+            void sendOut(size_t index, const math::Vector2& gate, const navigation::Road& road);
             void assignRandomShops(const navigation::Road& road);
             void reroute(const navigation::Road& road);
             void update(float dt, const navigation::Road& road, const std::vector<const object::People*>& others);
