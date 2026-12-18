@@ -1,7 +1,4 @@
-use crate::models::{
-    member::Role,
-    session::{self, Session},
-};
+use crate::models::session::{self, Session};
 use std::collections::HashMap;
 use uuid::Uuid;
 

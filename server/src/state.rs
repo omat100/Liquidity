@@ -1,7 +1,11 @@
-use crate::services::{
-    member_services::MemberService, permission_service::PermissionService,
-    session_service::SessionService,
+use crate::{
+    models::{member::Role, session::Session},
+    services::{
+        member_services::MemberService, permission_service::PermissionService,
+        session_service::SessionService,
+    },
 };
+use uuid::Uuid;
 
 pub struct AppState {
     pub sessions: SessionService,
@@ -15,6 +19,54 @@ impl AppState {
             sessions: SessionService::new(),
             members: MemberService::new(),
             permissions: PermissionService::new(),
+        }
+    }
+    pub fn add_member(
+        &mut self,
+        session_id: Uuid,
+        user_id: String,
+        role: Role,
+    ) -> Result<Uuid, String> {
+        let session = self
+            .sessions
+            .get_session(session_id)
+            .ok_or("No Session Found")?;
+        if self.members.get_member_count(session_id) >= session.max_players {
+            return Err("Session is full".to_string());
+        }
+        if self.members.is_member(session_id, &user_id) {
+            return Err("User is already a member".to_string());
+        }
+        self.members.add_member(session_id, user_id, role)
+    }
+
+    pub fn create_session(&mut self, user_id: String, name: String) -> Result<Uuid, String> {
+        let session_id = self.sessions.create_session(user_id.clone(), name);
+        self.add_member(session_id, user_id, Role::Owner)?;
+        Ok(session_id)
+    }
+    pub fn start_session(&mut self, session_id: Uuid, member_id: Uuid) -> Result<(), String> {
+        // let member = self
+        //     .members
+        //     .get_member(session_id, member_id)
+        //     .ok_or("No Such member session found");
+        if self
+            .permissions
+            .can_start_session(&self.members, session_id, member_id)
+        {
+            self.sessions.start_session(session_id)
+        } else {
+            Err("You cann't start session".to_string())
+        }
+    }
+    pub fn end_session(&mut self, session_id: Uuid, member_id: Uuid) -> Result<(), String> {
+        if self
+            .permissions
+            .can_close_session(&self.members, session_id, member_id)
+        {
+            self.sessions.end_session(session_id)
+        } else {
+            Err("You cann't end session".to_string())
         }
     }
 }

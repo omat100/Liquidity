@@ -49,9 +49,9 @@ impl MemberService {
         self.members.get(&session_id)
     }
 
-    pub fn is_member(&self, session_id: Uuid, member_id: Uuid) -> bool {
+    pub fn is_member(&self, session_id: Uuid, user_id: &str) -> bool {
         self.members.get(&session_id).map_or(false, |members| {
-            members.iter().any(|m| m.member_id == member_id)
+            members.iter().any(|m| m.user_id == user_id)
         })
     }
 
