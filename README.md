@@ -32,7 +32,8 @@ Liquidity/
 ```
 ### How the crowd is managed
 both CrowdManager and ShopManager are singletons
-<img width="2142" height="975" alt="image" src="https://github.com/user-attachments/assets/db949f87-9911-4f40-b750-25422daf2528" />
+<img width="2142" height="975" alt="image" src="https://github.com/user-attachments/assets/31ffce8b-5b49-42c8-aa0f-1bd40a785aaa" />
+
 
 ## Installation Instructions
 
