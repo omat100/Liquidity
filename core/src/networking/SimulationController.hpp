@@ -8,6 +8,7 @@
 
 #include "../AI/CrowdManager.hpp"
 #include "../AI/ShopManager.hpp"
+#include "../navigation/Restriced.hpp"
 #include "../navigation/Road.hpp"
 
 namespace object {
@@ -55,10 +56,13 @@ namespace networking {
         struct ObstacleInfo {
             std::string id;
             float x, y, widthM, depthM;
+            navigation::RestrictedZone zone = navigation::RestrictedZone::Free;
         };
 
         navigation::Road road;
-        navigation::Road walkways; // road plus the way around every building
+        navigation::Road walkways; // road plus the way around every building, and around every zone for visitors
+        navigation::Road staffWalkways; // the same, but staff may cross Staff Only zones
+        float boundsWidth = 0.0f, boundsLength = 0.0f; // the venue, once simulation.bounds is known
         std::unordered_map<object::Building*, BuildingInfo> buildings;
         std::unordered_map<std::string, object::Building*> buildingById;
         std::unordered_map<std::string, object::People*> userById;

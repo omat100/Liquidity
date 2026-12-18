@@ -63,6 +63,16 @@ namespace ai{
         }
     }
 
+    const navigation::Road& CrowdManager::roadFor(const object::People* person, const navigation::Road& road) const {
+        return person->isStaff() && staffRoad ? *staffRoad : road;
+    }
+    bool CrowdManager::isAllowed(const object::People* person, const math::Vector2& position) const {
+        for (const auto& zone : person->isStaff() ? staffZones : visitorZones) {
+            if (zone.contains(position)) return false;
+        }
+        return true;
+    }
+
     void CrowdManager::addPerson(std::unique_ptr<object::People> person) {
         if (person && person->getTarget() != nullptr) {
             person->clearTarget();
@@ -102,17 +112,25 @@ namespace ai{
     void CrowdManager::assignShop(size_t index, object::Building* building, const navigation::Road& road) {
         if (index >= people.size() || !people[index] || !building) return;
         object::People* person = people[index].get();
-        person->assignBuilding(building, routeTo(person->getPosition(), building->getEntrance(), road));
+        // a shop in a zone they may not enter is not for them, they get another one later
+        if (!isAllowed(person, building->getEntrance())) return;
+        person->assignBuilding(building, routeTo(person->getPosition(), building->getEntrance(), roadFor(person, road)));
     }
     void CrowdManager::sendOut(size_t index, const math::Vector2& gate, const navigation::Road& road) {
         if (index >= people.size() || !people[index]) return;
         object::People* person = people[index].get();
-        person->leaveBy(routeTo(person->getPosition(), gate, road));
+        person->leaveBy(routeTo(person->getPosition(), gate, roadFor(person, road)));
     }
     void CrowdManager::assignRandomShop(size_t index, const navigation::Road& road) {
-        object::Building* building = ShopManager::getInstance().getRandomShop();
-        if (!building) return;
-        assignShop(index, building, road);
+        if (index >= people.size() || !people[index]) return;
+        // a few tries for a shop this person may walk up to
+        for (int tries = 0; tries < 8; ++tries) {
+            object::Building* building = ShopManager::getInstance().getRandomShop();
+            if (!building) return;
+            if (!isAllowed(people[index].get(), building->getEntrance())) continue;
+            assignShop(index, building, road);
+            return;
+        }
     }
     void CrowdManager::assignRandomShops(const navigation::Road& road) {
         for (size_t i = 0; i < people.size(); ++i) {
@@ -134,7 +152,11 @@ namespace ai{
             if (!people[i]) continue;
             object::People* person = people[i].get();
             const bool inside = ShopManager::getInstance().isInsideShop(person->getPosition());
-            if (inside) person->setPosition(road.getNearestFree(person->getPosition()));
+            const navigation::Road& way = roadFor(person, road);
+            // nobody stays in a shop or a zone that was put where they stand
+            if (inside || !isAllowed(person, person->getPosition())) {
+                person->setPosition(way.getNearestFree(person->getPosition()));
+            }
             if (person->isLeaving()) {
                 if (!person->hasArrived()) sendOut(i, person->getGoal(), road);
                 continue;
@@ -146,7 +168,7 @@ namespace ai{
             bool blocked = inside || math::distance(person->getGoal(), building->getEntrance()) > 0.01f;
             math::Vector2 position = person->getPosition();
             for (const auto& waypoint : person->getRoute()) {
-                if (road.isBlocked(waypoint, person->getGoal()) || !road.isClear(position, waypoint)) blocked = true;
+                if (way.isBlocked(waypoint, person->getGoal()) || !way.isClear(position, waypoint)) blocked = true;
                 position = waypoint;
             }
             if (blocked) assignShop(i, building, road);
@@ -162,7 +184,7 @@ namespace ai{
 
             const math::Vector2 before = person->getPosition();
             person->update(dt);
-            avoidOthers(person, before, road, others);
+            avoidOthers(person, before, roadFor(person, road), others);
 
             // near is enough, others may be standing on the exact entrance
             if ((person->hasArrived() || person->isNearGoal()) && person->getTarget() != nullptr) {
