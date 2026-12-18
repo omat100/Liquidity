@@ -5,6 +5,8 @@ use crate::{
         session_service::SessionService,
     },
 };
+use std::sync::Arc;
+use tokio::sync::RwLock;
 use uuid::Uuid;
 
 pub struct AppState {
@@ -107,3 +109,5 @@ impl AppState {
         }
     }
 }
+
+pub type SharedState = Arc<RwLock<AppState>>;
