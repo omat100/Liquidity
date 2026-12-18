@@ -18,6 +18,8 @@ pub struct Session {
     pub max_players: usize,
     #[serde(skip)]
     pub park: serde_json::Value, // latest engine snapshot, sent to players when they join
+    #[serde(skip)]
+    pub game: serde_json::Value, // latest game park from the owner's browser
 }
 
 impl Session {
@@ -29,6 +31,7 @@ impl Session {
             status: SessionStatus::Waiting,
             max_players: 8,
             park: serde_json::Value::Null,
+            game: serde_json::Value::Null,
         }
     }
 

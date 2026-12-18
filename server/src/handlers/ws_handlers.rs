@@ -34,7 +34,9 @@ pub async fn session_socket(
             "member_id": member.member_id,
             "session": session,
             "members": state.members.get_members(session_id),
-            "park": session.park
+            "online": state.online.get(&session_id),
+            "park": session.park,
+            "game": session.game
         });
         (member.member_id, room.subscribe(), welcome)
     };
@@ -54,7 +56,11 @@ async fn run_socket(
         return;
     }
     let online = |kind: &str| json!({"type": kind, "member_id": member_id});
-    state.read().await.broadcast(session_id, online("member.online"));
+    {
+        let mut state = state.write().await;
+        state.online.entry(session_id).or_default().push(member_id);
+        state.broadcast(session_id, online("member.online"));
+    }
 
     loop {
         tokio::select! {
@@ -86,7 +92,14 @@ async fn run_socket(
             },
         }
     }
-    state.read().await.broadcast(session_id, online("member.offline"));
+    let mut state = state.write().await;
+    if let Some(ids) = state.online.get_mut(&session_id) {
+        // one connection less, the same player may still have another tab open
+        if let Some(at) = ids.iter().position(|id| *id == member_id) {
+            ids.remove(at);
+        }
+    }
+    state.broadcast(session_id, online("member.offline"));
 }
 
 // returns an answer for this player only, edits go to the engine and come back to everyone
@@ -102,9 +115,36 @@ async fn handle_message(
     };
     let request_id = message.get("requestId").cloned();
     let error = |text: &str| Some(json!({"type": "error", "message": text, "requestId": request_id}));
+    let kind = message["type"].as_str().unwrap_or_default().to_string();
+    // game messages stay in the room, the owner's browser runs the game
+    if kind == "game.park" || kind == "game.action" {
+        let mut state = state.write().await;
+        let allowed = if kind == "game.park" {
+            state.permissions.can_manage_members(&state.members, session_id, member_id)
+        } else {
+            state.permissions.can_edit(&state.members, session_id, member_id)
+        };
+        if !allowed {
+            return error("You can't change this park");
+        }
+        let mut message = message;
+        message["member_id"] = json!(member_id);
+        if kind == "game.park" {
+            if let Some(session) = state.sessions.get_session_mut(session_id) {
+                session.game = message["park"].clone();
+            }
+        }
+        state.broadcast(session_id, message);
+        return None;
+    }
     let state = state.read().await;
     match message["type"].as_str() {
         Some("ping") => Some(json!({"type": "pong", "requestId": request_id})),
+        // a running engine answers with its current state
+        Some("state.get") if state.engines.contains_key(&session_id) => {
+            let _ = state.engines[&session_id].tx.send(text.to_string());
+            None
+        }
         Some("state.get") => Some(json!({
             "type": "state.snapshot",
             "requestId": request_id,

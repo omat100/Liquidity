@@ -1,8 +1,11 @@
 <script lang="ts">
 	import { fairStore } from '#lib/stores/fairStore.svelte.js';
+	import { multiplayer } from '#lib/api/multiplayer.svelte.js';
 	import { gameStore } from '#lib/stores/gameStore.svelte.js';
+	import GameMultiplayer from './GameMultiplayer.svelte';
 
 	let menuOpen = $state(false);
+	let playersOpen = $state(false);
 	let confirming = $state(false);
 
 	function newPark() {
@@ -33,6 +36,19 @@
 	<div class="actions">
 		<button
 			type="button"
+			class="round players"
+			aria-label="Play together"
+			aria-expanded={playersOpen}
+			onclick={() => {
+				playersOpen = !playersOpen;
+				menuOpen = false;
+			}}
+		>
+			<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8.5" cy="7.5" r="3.5" /><circle cx="16.5" cy="8.5" r="3" /><path d="M1.5 20c0-4 3.1-6.5 7-6.5s7 2.5 7 6.5zM14.5 13.6c.6-.1 1.3-.1 2-.1 3.4 0 6 2.1 6 5.5h-5.6c-.3-2.2-1.1-4-2.4-5.4z" /></svg>
+			{#if multiplayer.sessionId}<span class="count">{multiplayer.members.length}</span>{/if}
+		</button>
+		<button
+			type="button"
 			class="round"
 			aria-label={gameStore.paused ? 'Let the visitors walk again' : 'Pause the visitors'}
 			onclick={() => gameStore.togglePause()}
@@ -48,6 +64,7 @@
 			aria-expanded={menuOpen}
 			onclick={() => {
 				menuOpen = !menuOpen;
+				playersOpen = false;
 				confirming = false;
 			}}
 		>
@@ -57,6 +74,10 @@
 		</button>
 	</div>
 </header>
+
+{#if playersOpen}
+	<GameMultiplayer onclose={() => (playersOpen = false)} />
+{/if}
 
 {#if menuOpen}
 	<div class="menu">
@@ -173,6 +194,23 @@
 		border: 2px solid #b98f4e;
 		box-shadow: 0 3px 0 #94713b;
 		color: #1c6a7b;
+	}
+
+	.players {
+		position: relative;
+	}
+
+	.count {
+		position: absolute;
+		top: -6px;
+		right: -6px;
+		min-width: 18px;
+		padding: 0 4px;
+		border-radius: 9px;
+		background: #5cbf3a;
+		color: #fff;
+		font-size: 12px;
+		line-height: 18px;
 	}
 
 	.round:active {
