@@ -4,7 +4,7 @@ use axum::{
 };
 
 use crate::{
-    handlers::{session_handlers, ws_handlers},
+    handlers::{chat, session_handlers, ws_handlers},
     state::SharedState,
 };
 
@@ -21,4 +21,5 @@ pub fn session_routes() -> Router<SharedState> {
             delete(session_handlers::remove_member).patch(session_handlers::change_role),
         )
         .route("/{session_id}/ws", get(ws_handlers::session_socket))
+        .route("/{session_id}/chat", get(chat::chat_handler))
 }

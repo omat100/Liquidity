@@ -2,7 +2,7 @@ use crate::{
     engine::Engine,
     models::{member::Role, session::SessionStatus},
     services::{
-        member_services::MemberService, permission_service::PermissionService,
+        chat::chat_service::ChatService, member_services::MemberService, permission_service::PermissionService,
         session_service::SessionService,
     },
 };
@@ -17,6 +17,7 @@ pub struct AppState {
     pub rooms: HashMap<Uuid, broadcast::Sender<String>>, // session id -> live channel of its players
     pub engines: HashMap<Uuid, Engine>,                  // session id -> its running simulation
     pub online: HashMap<Uuid, Vec<Uuid>>,                // session id -> members connected right now
+    pub chat: Arc<ChatService>,
 }
 
 impl AppState {
@@ -28,6 +29,7 @@ impl AppState {
             rooms: HashMap::new(),
             engines: HashMap::new(),
             online: HashMap::new(),
+            chat: Arc::new(ChatService::new()),
         }
     }
     pub fn add_member(
