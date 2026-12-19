@@ -14,3 +14,9 @@ pub struct Conversation {
     pub session_id: Uuid,
     pub participants: Vec<Uuid>,
 }
+
+impl ChatMessage {
+    pub fn get_message(&self) -> &str {
+        &self.message
+    }
+}
