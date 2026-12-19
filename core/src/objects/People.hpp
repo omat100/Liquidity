@@ -15,6 +15,7 @@ namespace object {
         private:
             math::Transform transform;
             std::string id;
+            std::string vehicleId; // the car or bike they came in, empty when they walked
             Building* target = nullptr;
             State state = State::Idle;
             std::vector<math::Vector2> waypoints;
@@ -50,5 +51,14 @@ namespace object {
             void setSpeed(float newSpeed) { speed = newSpeed; }
             void setId(const std::string& newId) { id = newId; }
             const std::string& getId() const { return id; }
+            void setVehicleId(const std::string& newId) { vehicleId = newId; }
+            const std::string& getVehicleId() const { return vehicleId; }
+            // straight along the route, used outside the park where nothing is in the way
+            void followRoute(std::vector<math::Vector2> route) {
+                target = nullptr;
+                waypoints = std::move(route);
+                waypointIndex = 0;
+                state = waypoints.empty() ? State::Arrived : State::Moving;
+            }
     };
 }

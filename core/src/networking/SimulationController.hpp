@@ -10,6 +10,8 @@
 #include "../AI/ShopManager.hpp"
 #include "../navigation/Restriced.hpp"
 #include "../navigation/Road.hpp"
+#include "../objects/People.hpp"
+#include "../objects/Vehicle.hpp"
 
 namespace object {
     class Building;
@@ -69,6 +71,8 @@ namespace networking {
         std::vector<PathInfo> paths;
         std::vector<OpenAreaInfo> openAreas;
         std::vector<ObstacleInfo> obstacles;
+        std::vector<std::unique_ptr<object::Vehicle>> vehicles; // parked outside the main gate
+        std::vector<std::unique_ptr<object::People>> outside;  // walking between a vehicle and the gate
 
         std::string simulationStatus = "idle";
         std::uint64_t tickCount = 0;
@@ -81,6 +85,9 @@ namespace networking {
         void rebuildWalkways();
         boost::json::object snapshot() const;
         boost::json::array usersJson() const;
+        boost::json::array vehiclesJson() const;
+        object::Vehicle* findVehicle(const std::string& id) const;
+        void updateVehicles(float dt);
         std::vector<const object::People*> visiblePeople() const;
         Response error(const std::string& requestId, const std::string& message) const;
         Response updated(const std::string& event, const std::string& requestId);

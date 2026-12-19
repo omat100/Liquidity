@@ -5,6 +5,7 @@
 #include "../objects/Building.hpp"
 #include "../objects/People.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <cstdio>
@@ -196,6 +197,7 @@ namespace networking {
 
     std::vector<const object::People*> SimulationController::visiblePeople() const {
         std::vector<const object::People*> visible;
+        for (const auto& person : outside) visible.push_back(person.get());
         for (const auto& person : ai::CrowdManager::getInstance().getPeople()) {
             if (person) visible.push_back(person.get());
         }
@@ -233,9 +235,77 @@ namespace networking {
         return users;
     }
 
+    boost::json::array SimulationController::vehiclesJson() const {
+        boost::json::array list;
+        for (const auto& vehicle : vehicles) {
+            boost::json::object entry;
+            entry["id"] = vehicle->getId();
+            entry["model"] = vehicle->getModel();
+            entry["x"] = vehicle->getPosition().x;
+            entry["y"] = vehicle->getPosition().y;
+            entry["heading"] = vehicle->getHeading();
+            entry["state"] = vehicle->stateName();
+            entry["waiting"] = vehicle->getWaiting();
+            list.push_back(std::move(entry));
+        }
+        return list;
+    }
+
+    object::Vehicle* SimulationController::findVehicle(const std::string& id) const {
+        for (const auto& vehicle : vehicles) {
+            if (vehicle->getId() == id) return vehicle.get();
+        }
+        return nullptr;
+    }
+
+    // vehicles drive, groups get out, and people outside walk to the gate or back to their vehicle
+    void SimulationController::updateVehicles(float dt) {
+        auto& crowd = ai::CrowdManager::getInstance();
+        for (const auto& vehicle : vehicles) {
+            vehicle->update(dt);
+            if (crowd.needEmOut() && vehicle->getState() == object::Vehicle::State::Parked) vehicle->stopDropping();
+            if (!vehicle->dropOff(dt)) continue;
+            const math::Vector2 gate = vehicle->getGate();
+            auto person = std::make_unique<object::People>(math::Transform{vehicle->getSpot(), {0.0f, 0.0f}});
+            person->setId(vehicle->nextPassengerId());
+            person->setVehicleId(vehicle->getId());
+            person->setSpeed(randomSpeed());
+            person->followRoute({{gate.x, gate.y + 3.0f}, gate});
+            userById[person->getId()] = person.get();
+            outside.push_back(std::move(person));
+        }
+
+        for (size_t i = outside.size(); i-- > 0;) {
+            object::People* person = outside[i].get();
+            person->update(dt);
+            if (!person->hasArrived()) continue;
+            object::Vehicle* vehicle = findVehicle(person->getVehicleId());
+            if (!person->isLeaving() && crowd.needEmOut() && vehicle) {
+                // everyone is being sent out, straight back to the car
+                person->leaveBy({{vehicle->getGate().x, vehicle->getGate().y + 3.0f}, vehicle->getSpot()});
+                continue;
+            }
+            auto taken = std::move(outside[i]);
+            outside.erase(outside.begin() + i);
+            if (!person->isLeaving()) {
+                // through the gate, from here on the crowd walks them around
+                person->setPosition(walkways.getNearestFree(person->getPosition()));
+                crowd.addPerson(std::move(taken));
+                continue;
+            }
+            userById.erase(person->getId());
+            if (vehicle) vehicle->boarded();
+        }
+
+        for (size_t i = vehicles.size(); i-- > 0;) {
+            if (vehicles[i]->getState() == object::Vehicle::State::Gone) vehicles.erase(vehicles.begin() + i);
+        }
+    }
+
     boost::json::object SimulationController::snapshot() const {
         boost::json::object state;
         state["users"] = usersJson();
+        state["vehicles"] = vehiclesJson();
 
         boost::json::object roadObject;
         boost::json::array nodes;
@@ -330,6 +400,7 @@ namespace networking {
         activate();
         if (simulationStatus != "running") return "";
         ai::ShopManager::getInstance().update(dt);
+        updateVehicles(dt);
         ai::CrowdManager::getInstance().update(dt, walkways, visiblePeople());
         ai::CrowdManager::getInstance().assignRandomShops(walkways);
         // people who reached their gate have left the park
@@ -337,6 +408,14 @@ namespace networking {
         for (size_t i = crowd.getPeople().size(); i-- > 0;) {
             const object::People* person = crowd.getPeople()[i].get();
             if (!person || !person->isLeaving() || !person->hasArrived()) continue;
+            // those who came by car or bike walk back to it
+            if (object::Vehicle* vehicle = findVehicle(person->getVehicleId())) {
+                const math::Vector2 gate = vehicle->getGate();
+                auto walker = crowd.transferPerson(i);
+                walker->followRoute({{gate.x, gate.y + 3.0f}, vehicle->getSpot()});
+                outside.push_back(std::move(walker));
+                continue;
+            }
             userById.erase(person->getId());
             crowd.transferPerson(i);
         }
@@ -385,6 +464,27 @@ namespace networking {
             } else {
                 message += "\"idle\"";
             }
+            message.push_back('}');
+        }
+        message += "],\"vehicles\":[";
+        first = true;
+        for (const auto& vehicle : vehicles) {
+            if (!first) message.push_back(',');
+            first = false;
+            message += "{\"id\":";
+            appendJsonString(message, vehicle->getId());
+            message += ",\"model\":";
+            appendJsonString(message, vehicle->getModel());
+            message += ",\"x\":";
+            appendFloat(message, vehicle->getPosition().x);
+            message += ",\"y\":";
+            appendFloat(message, vehicle->getPosition().y);
+            message += ",\"heading\":";
+            appendFloat(message, vehicle->getHeading());
+            message += ",\"state\":\"";
+            message += vehicle->stateName();
+            message += "\",\"waiting\":";
+            appendUInt(message, static_cast<std::uint64_t>(vehicle->getWaiting()));
             message.push_back('}');
         }
         message += "],\"served\":{";
@@ -458,6 +558,8 @@ namespace networking {
                 ai::CrowdManager::getInstance().reset();
                 ai::ShopManager::getInstance().clearPeople();
                 userById.clear();
+                vehicles.clear();
+                outside.clear();
                 simulationStatus = "idle";
                 tickCount = 0;
                 return updated("simulation.reset", requestId);
@@ -469,6 +571,21 @@ namespace networking {
             }
 
             if (!payload) return error(requestId, "Missing payload object");
+
+            if (type == "vehicle.add") {
+                if (ai::CrowdManager::getInstance().needEmOut()) return updated("vehicle.add", requestId);
+                std::string id = stringOr(*payload, "id");
+                if (id.empty()) id = "vehicle-" + std::to_string(nextUserId++);
+                else if (findVehicle(id)) return error(requestId, "Vehicle id already exists");
+                const math::Vector2 spot{static_cast<float>(numberOr(*payload, "x", 0.0)),
+                                         static_cast<float>(numberOr(*payload, "y", 0.0))};
+                const math::Vector2 gate{static_cast<float>(numberOr(*payload, "gateX", 0.0)),
+                                         static_cast<float>(numberOr(*payload, "gateY", 0.0))};
+                const int passengers = std::max(1, static_cast<int>(numberOr(*payload, "passengers", 1)));
+                vehicles.push_back(std::make_unique<object::Vehicle>(
+                    id, stringOr(*payload, "model"), spot, walkways.getNearestFree(gate), passengers));
+                return updated("vehicle.add", requestId);
+            }
 
             if (type == "user.add") {
                 if (ai::CrowdManager::getInstance().needEmOut()) return updated("user.add", requestId);

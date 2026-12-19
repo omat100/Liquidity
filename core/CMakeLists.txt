@@ -22,6 +22,7 @@ add_executable(WinterHacks
     src/objects/Building.cpp
     src/objects/Object.cpp
     src/objects/People.cpp
+    src/objects/Vehicle.cpp
     src/networking/WebSocketServer.cpp
     src/networking/SimulationController.cpp
     src/networking/Json.cpp
