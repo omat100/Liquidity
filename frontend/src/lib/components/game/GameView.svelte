@@ -3,6 +3,7 @@
 	import { gameStore } from '#lib/stores/gameStore.svelte.js';
 	import GameCanvas from './GameCanvas.svelte';
 	import GameCard from './GameCard.svelte';
+	import GameChat from './GameChat.svelte';
 	import GameMenu from './GameMenu.svelte';
 	import GameTopBar from './GameTopBar.svelte';
 
@@ -17,6 +18,7 @@
 	<GameTopBar />
 	<GameMenu />
 	<GameCard />
+	<GameChat />
 
 	<div class="notes" aria-live="polite">
 		{#if gameStore.editingLayout}

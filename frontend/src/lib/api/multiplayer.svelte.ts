@@ -16,6 +16,13 @@ export interface Member {
 	role: Role;
 }
 
+export interface ChatMessage {
+	id: string;
+	sender_member_id: string;
+	message: string;
+	timestamp: number;
+}
+
 interface Login {
 	token: string;
 	username: string;
@@ -31,6 +38,9 @@ class Multiplayer {
 	online = $state.raw<string[]>([]);
 	busy = $state(false);
 	error = $state<string | null>(null);
+	chat = $state.raw<ChatMessage[]>([]);
+	chatError = $state<string | null>(null);
+	private chatSocket: WebSocket | null = null;
 
 	me = $derived(this.members.find((member) => member.member_id === this.memberId) ?? null);
 	isOwner = $derived(this.me?.role === 'Owner');
@@ -174,6 +184,68 @@ class Multiplayer {
 			`${ROOM_URL.replace(/^http/, 'ws')}/sessions/${id}/ws?token=${encodeURIComponent(this.login!.token)}`
 		);
 		this.share();
+		this.openChat(id);
+	}
+
+	/** Opens the park's chat, the server only sends us other players' messages. */
+	private openChat(id: string, retry = true) {
+		const socket = new WebSocket(
+			`${ROOM_URL.replace(/^http/, 'ws')}/sessions/${id}/chat?token=${encodeURIComponent(this.login!.token)}`
+		);
+		this.chatSocket = socket;
+		socket.onmessage = (event) => {
+			let data: Record<string, unknown>;
+			try {
+				data = JSON.parse(event.data);
+			} catch {
+				return;
+			}
+			if (data.type === 'chat.message') this.addChat(data as unknown as ChatMessage);
+			else if (data.type === 'error') this.chatError = data.message as string;
+		};
+		socket.onclose = () => {
+			if (this.chatSocket !== socket) return;
+			this.chatSocket = null;
+			// the old tab's chat may still be closing after a reload, so try once more
+			if (retry && this.sessionId === id) setTimeout(() => this.sessionId === id && !this.chatSocket && this.openChat(id, false), 2000);
+		};
+		socket.onopen = () => (this.chatError = null);
+	}
+
+	private closeChat() {
+		const socket = this.chatSocket;
+		this.chatSocket = null;
+		socket?.close();
+		this.chat = [];
+		this.chatError = null;
+	}
+
+	private addChat(message: ChatMessage) {
+		this.chat = [...this.chat, message].slice(-100);
+	}
+
+	sendChat(text: string): boolean {
+		const message = text.trim();
+		if (!message) return false;
+		if ([...message].length > 50) {
+			this.chatError = 'Messages can be at most 50 characters.';
+			return false;
+		}
+		if (this.chatSocket?.readyState !== WebSocket.OPEN || !this.memberId) {
+			this.chatError = 'Chat isn’t connected.';
+			return false;
+		}
+		this.chatSocket.send(JSON.stringify({ message }));
+		this.chatError = null;
+		this.addChat({ id: crypto.randomUUID(), sender_member_id: this.memberId, message, timestamp: Date.now() });
+		return true;
+	}
+
+	nameOf(memberId: string): string {
+		if (memberId === this.memberId) return 'You';
+		const member = this.members.find((m) => m.member_id === memberId);
+		if (!member) return 'Someone';
+		return member.username || `Player ${member.user_id.slice(-4)}`;
 	}
 
 	/** Back to this browser's own park on the engine. */
@@ -183,6 +255,7 @@ class Multiplayer {
 		this.members = [];
 		this.online = [];
 		this.memberId = null;
+		this.closeChat();
 		localStorage.removeItem(SESSION_KEY);
 		simulationAdapter.useServer(null);
 		this.share();
