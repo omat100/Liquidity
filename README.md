@@ -1,6 +1,6 @@
 # MarketTwin
 
-**MarketTwin** is a multi-service crowd-safety and market-simulation platform for winter markets, festivals, and large public events. It combines a C++17 crowd engine, a Flask authentication and simulation API, a Rust multiplayer session server, and a SvelteKit + Three.js frontend.
+**MarketTwin** is a multi-service crowd-safety and market-simulation platform for winter markets, festivals, and large public events. It combines a C++17 crowd engine, a Flask authentication and simulation API, a Rust multiplayer session server with a chat feature, and a SvelteKit + Three.js frontend.
 
 The project supports three connected experiences:
 
@@ -158,8 +158,7 @@ Liquidity/
 
 ### How the crowd is managed
 both CrowdManager and ShopManager are singletons
-<img width="2142" height="975" alt="image" src="https://github.com/user-attachments/assets/a25b6e6e-26f6-4154-9093-417c8e9ee70f" />
-
+<img width="2142" height="975" alt="image" src="https://github.com/user-attachments/assets/31ffce8b-5b49-42c8-aa0f-1bd40a785aaa" />
 
 The singleton accessors are a convenience for code that needs the active crowd or shop manager. In the current engine, each WebSocket connection owns its own `SimulationController`, and that controller calls `activate()` before handling messages or ticking. `activate()` points the singleton accessors at that controller's `CrowdManager` and `ShopManager`, so one process can serve multiple isolated worlds without mixing their people or buildings.
 
