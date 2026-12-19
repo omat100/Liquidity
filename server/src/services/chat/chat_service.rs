@@ -1,18 +1,23 @@
 use crate::{
-    models::{self, chat::ChatMessage, session},
+    models::chat::ChatMessage,
     services::{chat::connection_manager::ConnectionManager, member_services::MemberService},
 };
-use tokio::sync::{RwLock, mpsc};
 use uuid::Uuid;
 
 pub struct ChatService {
-    members: MemberService,
-    manager: ConnectionManager,
+    pub manager: ConnectionManager,
 }
 
 impl ChatService {
+    pub fn new() -> Self {
+        Self {
+            manager: ConnectionManager::new(),
+        }
+    }
+
     pub fn validate_message(
         &self,
+        members: &MemberService,
         session_id: Uuid,
         member_id: Uuid,
         message: &ChatMessage,
@@ -22,21 +27,15 @@ impl ChatService {
         if 0 == length || length > 50 {
             Err("Message too big".to_string())
         } else {
-            self.members
+            members
                 .get_member(session_id, member_id)
                 .ok_or("No such member found".to_string())?;
             Ok(())
         }
     }
 
-    pub async fn send_message(
-        &self,
-        session_id: Uuid,
-        member_id: Uuid,
-        message: ChatMessage,
-    ) -> Result<(), String> {
-        self.validate_message(session_id, member_id, &message)?;
-        self.manager.broadcast(session_id, message).await?;
-        Ok(())
+    // validate first with validate_message, this only delivers it
+    pub async fn send_message(&self, session_id: Uuid, message: ChatMessage) -> Result<(), String> {
+        self.manager.broadcast(session_id, message).await
     }
 }

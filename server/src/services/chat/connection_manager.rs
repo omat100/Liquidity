@@ -24,16 +24,13 @@ impl ConnectionManager {
         sender: mpsc::Sender<ChatMessage>,
     ) -> Result<(), String> {
         let mut connections = self.connections.write().await;
-        let chat = connections
-            .get_mut(&session_id)
-            .ok_or("No such session found".to_string())?;
-        // chat.insert(member_id, sender);
+        let chat = connections.entry(session_id).or_default();
         match chat.entry(member_id) {
             Entry::Occupied(_) => {
                 return Err("Member already exists".to_string());
             }
             Entry::Vacant(entry) => {
-                chat.insert(member_id, sender);
+                entry.insert(sender);
             }
         }
         Ok(())
