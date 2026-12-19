@@ -18,7 +18,6 @@ export function createFairGround(width: number, length: number, entranceWidth = 
 	floor.position.y = -0.08;
 	floor.receiveShadow = true;
 	ground.add(floor);
-
 	const points: number[] = [];
 	for (let x = 0; x <= width; x += 2) {
 		points.push(x - halfW, 0.01, -halfL, x - halfW, 0.01, halfL);
@@ -29,7 +28,7 @@ export function createFairGround(width: number, length: number, entranceWidth = 
 	const grid = new THREE.BufferGeometry();
 	grid.setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
 	ground.add(new THREE.LineSegments(grid,
-		new THREE.LineBasicMaterial({ color: '#334155', transparent: true, opacity: 0.42 })
+		new THREE.LineBasicMaterial({ color: '#436480', transparent: true, opacity: 0.68 })
 	));
 
 	const border = new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.5 });
