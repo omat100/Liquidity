@@ -5,7 +5,8 @@ Purpose
 Map the available GLB assets to simulation components in the Indian Mela
 winter theme park. Use the exact model paths below. Paths are relative
 to the project’s static directory, so the runtime URL should normally be
-/models//.
+/<modelPath> (for example, /models/paths/snow_ground.glb or
+/models/vehicles/cars/1980s-boxy-sedan.glb).
 
 IMPORTANT IMPLEMENTATION RULES
 
@@ -30,9 +31,9 @@ IMPORTANT IMPLEMENTATION RULES
     ultraLarge }; } namespace object { enum class BuildingType { Stall,
     HeaterTent, Stage, Barricade, SittingArea }; }
 
-7.  The supplied enums do not include ride, path, human, or decoration
-    types. Keep those in their own simulation categories; do not force
-    them into BuildingType.
+7.  The supplied enums do not include ride, path, human, decoration, or
+    vehicle types. Keep those in their own simulation categories; do not
+    force them into BuildingType.
 
 8.  Size values below are suggested placement/catalogue sizes, not
     measured dimensions. Confirm using model bounds and visual
@@ -219,6 +220,47 @@ is added. If the simulation supports procedural primitives, a temporary
 placeholder may be created and clearly marked as a placeholder, not as a
 downloaded asset.
 
+H. VEHICLES: BIKES AND CARS
+
+These are vehicle entities, not BuildingType values.
+
+Bikes
+
+1.  models/vehicles/bikes/cafe-racer-motorcycle.glb Purpose: Cafe racer
+    motorcycle vehicle. component_category = Vehicle component_role =
+    CafeRacerMotorcycle building_type = NotApplicable suggested_size =
+    small (verify bounds)
+
+Cars
+
+2.  models/vehicles/cars/1980s-boxy-sedan.glb Purpose: 1980s boxy sedan
+    car. component_category = Vehicle component_role = BoxySedan1980s
+    building_type = NotApplicable suggested_size = medium (verify
+    bounds)
+
+3.  models/vehicles/cars/1990s-family-sedan.glb Purpose: 1990s family
+    sedan car. component_category = Vehicle component_role =
+    FamilySedan1990s building_type = NotApplicable suggested_size =
+    medium (verify bounds)
+
+4.  models/vehicles/cars/1990s-minivan.glb Purpose: 1990s minivan
+    vehicle. component_category = Vehicle component_role = Minivan1990s
+    building_type = NotApplicable suggested_size = medium (verify
+    bounds)
+
+5.  models/vehicles/cars/lime-green-hatchback-car.glb Purpose: Lime
+    green hatchback car. component_category = Vehicle component_role =
+    LimeGreenHatchback building_type = NotApplicable suggested_size =
+    medium (verify bounds)
+
+Vehicle placement rules: - Place vehicles in designated parking areas,
+road edges, or park perimeter zones. - Keep vehicles clear of pedestrian
+paths, stall fronts, and ride safety/interaction footprints. - Inspect
+each model’s bounds, wheel/ground pivot, and local forward direction
+before assigning final scale or rotation. - Do not assume wheel spin,
+door, or headlight animations exist in the GLB; inspect clips first and
+animate separately if absent.
+
 SUGGESTED CATALOGUE / ENUM MAPPING
 
 Use the following conceptual mapping when converting an asset to a
@@ -237,11 +279,13 @@ SittingArea: - no asset available
 
 Size suggestions: small: - small-winter-fir.glb - park-globe-lamp.glb -
 victorian-gas-lamp.glb - empty-pop-up-stall.glb (if its measured bounds
-are compact)
+are compact) - cafe-racer-motorcycle.glb (verify bounds)
 
 medium: - winter-oak.glb - winter-pine.glb (verify) -
 carnival-game-stall.glb (verify) - empty-pop-up-stall.glb (if its
-measured bounds are medium)
+measured bounds are medium) - 1980s-boxy-sedan.glb (verify bounds) -
+1990s-family-sedan.glb (verify bounds) - 1990s-minivan.glb (verify
+bounds) - lime-green-hatchback-car.glb (verify bounds)
 
 large: - spinning-cup-ride.glb - swinging-ship-ride.glb
 
@@ -259,15 +303,15 @@ For downstream mapping, each placed object should carry fields
 equivalent to:
 
 id category // Ground, Path, Human, Animation, Decoration, Ride,
-Building modelPath // exact relative path from this document position
-rotation scale size // object::Size where applicable buildingType //
-object::BuildingType only for actual buildings role // semantic role
-from this document animationLibrary // optional; for human characters
-animationRetargetFrom // mannequin reference rig when retargeting is
-needed
+Building, Vehicle modelPath // exact relative path from this document
+position rotation scale size // object::Size where applicable
+buildingType // object::BuildingType only for actual buildings role //
+semantic role from this document animationLibrary // optional; for human
+characters animationRetargetFrom // mannequin reference rig when
+retargeting is needed
 
-Do not set buildingType on paths, ground, rides, humans, lights, or
-trees.
+Do not set buildingType on paths, ground, rides, humans, lights, trees,
+or vehicles.
 
 SCENE ASSEMBLY PRIORITY
 
@@ -281,7 +325,10 @@ SCENE ASSEMBLY PRIORITY
 6.  Add winter trees around the perimeter and in decorative clusters.
 7.  Spawn shopkeeper/human NPCs and apply shared locomotion animations
     using compatible skeletons or retargeting.
-8.  Leave HeaterTent, Stage, Barricade, and SittingArea unassigned until
+8.  Place vehicles (cars and bikes) in designated parking areas, road
+    edges, or perimeter zones, clear of pedestrian paths and ride
+    footprints.
+9.  Leave HeaterTent, Stage, Barricade, and SittingArea unassigned until
     suitable assets are supplied.
 
 END OF MAPPING
