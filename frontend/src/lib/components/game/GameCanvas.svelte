@@ -5,7 +5,7 @@
 	import { ASSETS } from '#lib/data/assetMapping.js';
 	import { createFairGround } from '../fairGround.js';
 	import { GAME_ITEMS, getGameItem, getItemFootprint } from '#lib/data/gameCatalog.js';
-	import { gameStore, GATE_TILE, gateSide, lineRect, PARK_SIZE_M, TILE_M, type ParkItem } from '#lib/stores/gameStore.svelte.js';
+	import { gameStore, GATE_TILE, gateSide, lineRect, PARK_SIZE_M, PARKING_SPOTS, TILE_M, VEHICLE_MODELS, type ParkItem } from '#lib/stores/gameStore.svelte.js';
 	import {
 		bakeImages,
 		createGate,
@@ -44,7 +44,8 @@
 	const fenceSnow = new THREE.MeshLambertMaterial({ color: '#ffffff' });
 	const ghostGroup = new THREE.Group();
 	const crowdGroup = new THREE.Group();
-	scene.add(itemsGroup, plantsGroup, tilesGroup, zonesGroup, fenceGroup, ghostGroup, crowdGroup);
+	const vehiclesGroup = new THREE.Group();
+	scene.add(itemsGroup, plantsGroup, tilesGroup, zonesGroup, fenceGroup, ghostGroup, crowdGroup, vehiclesGroup);
 
 	/** time only runs while the ride does */
 	const built = new Map<string, { item: ParkItem; model: ItemModel; time: number }>();
@@ -465,6 +466,25 @@
 			}
 		}
 
+		// the parking lot on both sides of the road, one marking between each spot
+		const asphalt = new THREE.MeshLambertMaterial({ color: '#5d6670' });
+		const marking = new THREE.MeshBasicMaterial({ color: '#f4f6f8' });
+		for (const side of [-1, 1]) {
+			const lot = new THREE.Mesh(tilePlane, asphalt);
+			lot.scale.set(18, 1, 13);
+			lot.position.set(side * 12.5, 0.015, HALF + 9.5);
+			lot.receiveShadow = true;
+			scene.add(lot);
+		}
+		for (const spot of PARKING_SPOTS) {
+			for (const end of [-1, 1]) {
+				const line = new THREE.Mesh(tilePlane, marking);
+				line.scale.set(4.6, 1, 0.12);
+				line.position.set(spot.x - HALF, 0.025, spot.z - HALF + end * 1.5);
+				scene.add(line);
+			}
+		}
+
 		// the forest outside, always in the same place
 		let seed = 7;
 		const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
@@ -476,7 +496,8 @@
 			const x = (random() * 2 - 1) * 95;
 			const z = (random() * 2 - 1) * 95;
 			const out = Math.max(Math.abs(x), Math.abs(z)) - HALF;
-			if (out < 5 || (z > HALF && Math.abs(x) < 8)) continue;
+			// keep clear of the road and the parking lot beside it
+			if (out < 5 || (z > HALF && Math.abs(x) < (z < HALF + 20 ? 24 : 8))) continue;
 			if (spots.some(([sx, sz]) => Math.hypot(sx - x, sz - z) < 4)) continue;
 			spots.push([x, z, random()]);
 		}
@@ -590,6 +611,42 @@
 		}
 	}
 
+	// ---- cars and bikes outside the main gate ----
+	const drawnVehicles = new Map<string, THREE.Object3D>();
+
+	function drawVehicles(dt: number) {
+		const blend = 1 - Math.exp(-dt * 14);
+		const now = new Set<string>();
+		for (const vehicle of gameStore.vehicles) {
+			now.add(vehicle.id);
+			let drawn = drawnVehicles.get(vehicle.id);
+			if (!drawn) {
+				const source = getModel(vehicle.model);
+				if (!source) continue;
+				const lengthM = VEHICLE_MODELS.find((model) => model.url === vehicle.model)?.lengthM ?? 4.4;
+				const model = source.clone();
+				const box = new THREE.Box3().setFromObject(model);
+				model.scale.setScalar(lengthM / Math.max(box.max.z - box.min.z, 0.01));
+				model.position.y = -box.min.y * model.scale.y; // wheels on the ground
+				model.traverse((child) => (child.castShadow = true));
+				drawn = new THREE.Group().add(model);
+				drawn.position.set(vehicle.x - HALF, 0, vehicle.z - HALF);
+				drawn.rotation.y = vehicle.heading;
+				drawnVehicles.set(vehicle.id, drawn);
+				vehiclesGroup.add(drawn);
+			}
+			drawn.position.x += (vehicle.x - HALF - drawn.position.x) * blend;
+			drawn.position.z += (vehicle.z - HALF - drawn.position.z) * blend;
+			const turn = vehicle.heading - drawn.rotation.y;
+			drawn.rotation.y += Math.atan2(Math.sin(turn), Math.cos(turn)) * Math.min(1, dt * 6);
+		}
+		for (const [id, drawn] of drawnVehicles) {
+			if (now.has(id)) continue;
+			vehiclesGroup.remove(drawn);
+			drawnVehicles.delete(id);
+		}
+	}
+
 	function popCoins(id: string, coins: number) {
 		const entry = built.get(id);
 		if (!entry || document.hidden || coinPops.length > 14) return;
@@ -659,6 +716,7 @@
 				entry.model.animate(entry.time);
 			}
 			drawCrowd(dt);
+			drawVehicles(dt);
 			for (const item of broken) placeSign(item);
 			renderer.render(scene, camera);
 		};
@@ -668,6 +726,7 @@
 				ASSETS.snowGround.url,
 				...Object.values(ASSETS.paths).map((path) => path.url),
 				ASSETS.humans.shopkeeper.url,
+				...VEHICLE_MODELS.map((model) => model.url),
 				...GAME_ITEMS.map((item) => item.url)
 			].filter((url): url is string => !!url);
 			await Promise.all([loadModels([...new Set(urls)]), document.fonts.load('700 40px Fredoka').catch(() => [])]);

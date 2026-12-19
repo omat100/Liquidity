@@ -1,4 +1,4 @@
-import { simulationAdapter, type SimulationFrame } from '#lib/api/simAdapter.js';
+import { simulationAdapter, type SimulationFrame, type VehicleFrame } from '#lib/api/simAdapter.js';
 import {
 	getGameItem,
 	getItemFootprint,
@@ -119,6 +119,20 @@ function gatePoint(tile: string): { x: number; z: number } {
 	};
 }
 
+/** Visitors who come by car or bike park beside the road outside the main gate, facing the road. */
+export const VEHICLE_MODELS = [
+	...['1980s-boxy-sedan', '1990s-family-sedan', '1990s-minivan', 'lime-green-hatchback-car'].map((name) => ({
+		url: `/models/vehicles/cars/${name}.glb`,
+		lengthM: 4.4,
+		seats: 4
+	})),
+	{ url: '/models/vehicles/bikes/cafe-racer-motorcycle.glb', lengthM: 2, seats: 2 }
+];
+const MAIN_GATE = gatePoint(GATE_TILE);
+export const PARKING_SPOTS = [PARK_SIZE_M + 7, PARK_SIZE_M + 13].flatMap((z) =>
+	[-17.5, -12, -6.5, 6.5, 12, 17.5].map((dx) => ({ x: MAIN_GATE.x + dx, z }))
+);
+
 const gateRect: Rect = { x1: 23, z1: PARK_SIZE_M - 4, x2: 29, z2: PARK_SIZE_M };
 
 function emptyPark(): SavedPark {
@@ -222,6 +236,9 @@ class GameStore {
 			.filter((tile) => this.tiles[tile] === 'gate')
 			.map(gatePoint)
 	);
+	vehicles = $state.raw<VehicleFrame[]>([]);
+	/** The parking spot each vehicle was sent to, and its group until the engine shows it. */
+	private spotOf = new Map<string, { spot: number; passengers: number; seen: boolean; at: number }>();
 	/** Visitors and mechanics on their way out. */
 	private leaving = new Set<string>();
 	/** Lines each visitor has been through, and how many they came for. */
@@ -334,6 +351,8 @@ class GameStore {
 	private handleDisconnect = () => {
 		this.live = false;
 		this.agents = [];
+		this.vehicles = [];
+		this.spotOf.clear();
 		this.visitors = 0;
 		this.lines = {};
 		this.repairs = {};
@@ -344,7 +363,10 @@ class GameStore {
 	/** Walks someone to the nearest gate, the server takes them away there. */
 	private sendOut(agent: BackendAgentFrame) {
 		const away = (gate: { x: number; z: number }) => Math.hypot(gate.x - agent.x, gate.z - agent.z);
-		const gate = this.gates.reduce((best, other) => (away(other) < away(best) ? other : best));
+		// those who came by car or bike leave by the main gate, their vehicle is outside it
+		const gate = agent.id.startsWith('vehicle-')
+			? MAIN_GATE
+			: this.gates.reduce((best, other) => (away(other) < away(best) ? other : best));
 		this.leaving.add(agent.id);
 		simulationAdapter
 			.command('user.leave', { id: agent.id, x: gate.x, y: gate.z })
@@ -354,6 +376,11 @@ class GameStore {
 	private handleFrame = (frame: SimulationFrame) => {
 		if (!this.live) return;
 		this.agents = frame.agents;
+		this.vehicles = frame.vehicles ?? [];
+		for (const [id, booking] of this.spotOf) {
+			if (this.vehicles.some((vehicle) => vehicle.id === id)) booking.seen = true;
+			else if (booking.seen || Date.now() - booking.at > 5000) this.spotOf.delete(id);
+		}
 		const visitors = frame.agents.filter((agent) => !isMechanic(agent));
 		if (this.visitors !== visitors.length) this.visitors = visitors.length;
 
@@ -532,7 +559,26 @@ class GameStore {
 		const visitors = this.agents.filter(
 			(agent) => !isMechanic(agent) && !this.leaving.has(agent.id) && agent.state !== 'leaving'
 		);
-		if (visitors.length < this.wantedVisitors) {
+		// people still sitting in a parked car are on their way too
+		let coming = this.vehicles.reduce((sum, vehicle) => sum + vehicle.waiting, 0);
+		for (const booking of this.spotOf.values()) if (!booking.seen) coming += booking.passengers;
+		const taken = new Set([...this.spotOf.values()].map((booking) => booking.spot));
+		const spot = PARKING_SPOTS.findIndex((_, i) => !taken.has(i));
+		if (visitors.length + coming < this.wantedVisitors && spot >= 0 && Math.random() < 0.5) {
+			const model = VEHICLE_MODELS[Math.floor(Math.random() * VEHICLE_MODELS.length)];
+			const id = `vehicle-${Date.now().toString(36)}-${this.nextVisitor++}`;
+			const passengers = 1 + Math.floor(Math.random() * model.seats);
+			this.spotOf.set(id, { spot, passengers, seen: false, at: Date.now() });
+			this.send('vehicle.add', {
+				id,
+				model: model.url,
+				passengers,
+				x: PARKING_SPOTS[spot].x,
+				y: PARKING_SPOTS[spot].z,
+				gateX: MAIN_GATE.x,
+				gateY: MAIN_GATE.z
+			});
+		} else if (visitors.length + coming < this.wantedVisitors) {
 			const gate = this.gates[Math.floor(Math.random() * this.gates.length)];
 			this.send('user.add', {
 				id: `visitor-${Date.now().toString(36)}-${this.nextVisitor++}`,

@@ -19,8 +19,11 @@ const REQUEST_TIMEOUT_MS = 10_000;
 
 type BackendUser = { id: string; x: number; y: number; state?: string; targetBuildingId?: string | null };
 
+export type BackendVehicle = { id: string; model: string; x: number; y: number; heading: number; state: string; waiting: number };
+
 type BackendState = {
 	users?: BackendUser[];
+	vehicles?: BackendVehicle[];
 	obstacles?: Array<{ id: string }>;
 	version?: number;
 	buildings?: Array<{ id: string }>;
@@ -35,6 +38,7 @@ type IncomingMessage = {
 	message?: string;
 	state?: BackendState;
 	users?: BackendUser[];
+	vehicles?: BackendVehicle[];
 	served?: Record<string, number>;
 	tick?: number;
 };
@@ -172,6 +176,7 @@ class SimulationSocket {
 			this.snapshot = {
 				...this.snapshot,
 				users: message.users ?? this.snapshot.users,
+				vehicles: message.vehicles ?? this.snapshot.vehicles,
 				simulation: {
 					...this.snapshot.simulation,
 					status: 'running',
@@ -390,9 +395,21 @@ async function loadLayout(payload: SimulationPayload) {
 	await backend.request('simulation.start');
 }
 
+export interface VehicleFrame {
+	id: string;
+	model: string;
+	x: number;
+	z: number;
+	heading: number;
+	state: string;
+	waiting: number;
+}
+
 export interface SimulationFrame {
 	tick: number;
 	agents: BackendAgentFrame[];
+	/** Cars and bikes outside the main gate, in park coordinates. */
+	vehicles?: VehicleFrame[];
 	/** People served so far, by building id. */
 	served?: Record<string, number>;
 }
@@ -515,6 +532,7 @@ export const simulationAdapter: SimulationBackendAdapter = {
 					state: user.state,
 					buildingId: user.targetBuildingId
 				})),
+				vehicles: (state.vehicles ?? []).map((vehicle) => ({ ...vehicle, z: vehicle.y })),
 				served: message.served
 			});
 		});
