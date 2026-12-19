@@ -34,6 +34,7 @@ export type AreaKind = 'free' | 'staffOnly' | 'noEntry';
 type MovementArea = { id: string; x: number; z: number; widthM: number; lengthM: number; kind: AreaKind };
 
 export class FairStore {
+	evacuating = $state(false);
 	visitorCount = $state(80);
 	showHeatmap = $state(false);
 	simSettingsOpen = $state(false);
@@ -624,6 +625,21 @@ export class FairStore {
 
 	async pauseSimulation() {
 		this.simState = await simulationAdapter.pause(this.simState.sessionId, this.simState);
+	}
+
+	async evacuateSimulation() {
+		if (this.mode !== 'simulate' || this.simState.status !== 'running' || !this.simState.agents.length || this.evacuating) return;
+		this.evacuating = true;
+		try {
+			const layout = this.activeLayout;
+			this.simState = await simulationAdapter.evacuate(this.simState, {
+				x: layout.widthM / 2,
+				y: layout.lengthM
+			});
+			this.notify(this.simState.message);
+		} finally {
+			this.evacuating = false;
+		}
 	}
 
 	async resetSimulation() {
