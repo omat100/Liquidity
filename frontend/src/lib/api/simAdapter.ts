@@ -425,6 +425,7 @@ export interface SimulationBackendAdapter {
 	start(payload: SimulationPayload): Promise<SimulationState>;
 	pause(sessionId: string | null, current: SimulationState): Promise<SimulationState>;
 	resume(current: SimulationState): Promise<SimulationState>;
+	evacuate(current: SimulationState, gate?: { x: number; y: number }): Promise<SimulationState>;
 	reset(payload: SimulationPayload, sessionId?: string | null): Promise<SimulationState>;
 	subscribe(onFrame: (frame: SimulationFrame) => void, onDisconnect: () => void): void;
 	/** Sends one change and waits for the server to accept it. */
@@ -497,6 +498,19 @@ export const simulationAdapter: SimulationBackendAdapter = {
 			return frontendState(backend.currentState ?? {}, current.lastPayload, 'Simulation resumed by WebSocket backend.');
 		} catch (err) {
 			return { ...current, message: `Resume failed (${err instanceof Error ? err.message : 'offline'}).` };
+		}
+	},
+
+	async evacuate(current: SimulationState, gate?: { x: number; y: number }): Promise<SimulationState> {
+		try {
+			await backend.request('user.allLeave', { x: gate?.x ?? 0, y: gate?.y ?? 0 });
+			return frontendState(
+				backend.currentState ?? {},
+				current.lastPayload,
+				'Evacuation triggered: all visitors directed to exit.'
+			);
+		} catch (err) {
+			return { ...current, message: `Evacuation failed (${err instanceof Error ? err.message : 'offline'}).` };
 		}
 	},
 
