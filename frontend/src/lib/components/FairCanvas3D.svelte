@@ -725,10 +725,10 @@
 			pavingCanvas = document.createElement('canvas');
 			pavingCanvas.width = pavingCanvas.height = 1024;
 			const ctx = pavingCanvas.getContext('2d')!;
-			ctx.fillStyle = '#78858c';
+			ctx.fillStyle = '#aab6bf';
 			ctx.fillRect(0, 0, 1024, 1024);
 			// Seamless staggered stone courses with fine, low-contrast joints.
-			const colors = ['#a8b3b9', '#adb7bc', '#a4afb5', '#aab5ba'];
+			const colors = ['#c7d1d9', '#cad4dc', '#c5cfd7', '#c8d2da'];
 			for (let row = 0; row < 8; row++) {
 				for (let col = -1; col <= 8; col++) {
 					const x = col * 128 + (row % 2) * 64;
@@ -762,64 +762,21 @@
 		const len = Math.max(0.5, Math.hypot(dx, dz));
 		const angle = Math.atan2(dz, dx);
 
-		if (fairStore.mode === 'simulate') {
-			const surface = new THREE.Mesh(
-				new THREE.PlaneGeometry(len, p.widthM).rotateX(-Math.PI / 2),
-				new THREE.MeshLambertMaterial({ map: cleanPaving(len, p.widthM), side: THREE.DoubleSide })
-			);
-			surface.position.set((p.x1+p.x2)/2-halfW, .07, (p.z1+p.z2)/2-halfL);
-			surface.rotation.y = -angle;
-			surface.userData = { zoneId: p.id };
-			surface.receiveShadow = true;
-			group.add(surface);
-			return;
-		}
-
-		// Procedural fallback (keeps direction arrows/selection clear).
-		const tex = createPathArrowTexture(Math.max(1, Math.round(len / 4)));
-		const geo = new THREE.PlaneGeometry(len, p.widthM);
-		geo.rotateX(-Math.PI / 2);
-		const mesh = new THREE.Mesh(
-			geo,
-			new THREE.MeshBasicMaterial({
-				map: tex,
-				color: invalid ? '#ef4444' : '#ffffff',
-				transparent: true,
-				opacity: invalid ? 0.75 : 1,
-				depthWrite: false,
-				side: THREE.DoubleSide
-			})
+		const surface = new THREE.Mesh(
+			new THREE.PlaneGeometry(len, p.widthM).rotateX(-Math.PI / 2),
+			new THREE.MeshLambertMaterial({ map: cleanPaving(len, p.widthM), side: THREE.DoubleSide })
 		);
-		mesh.position.set((p.x1 + p.x2) / 2 - halfW, 0.045, (p.z1 + p.z2) / 2 - halfL);
-		mesh.rotation.y = -angle;
-		mesh.userData = { zoneId: p.id };
-		group.add(mesh);
-
-		// Mapped asset: path_straight.glb for straight pedestrian path segments.
-		void (async () => {
-			const template = await ensureModelTemplate(ASSETS.paths.straight.url!);
-			if (!template || mesh.parent !== group) return; // disposed/rebuilt
-			const model = fitModelToFootprint(template, len, p.widthM, 0.18, { uniformXZ: false });
-			model.position.set((p.x1 + p.x2) / 2 - halfW, 0.03, (p.z1 + p.z2) / 2 - halfL);
-			// Re-seat to ground after fit
-			const { box } = measureBounds(model);
-			model.position.y += 0.03 - box.min.y;
-			model.rotation.y = -angle;
-			model.userData = { zoneId: p.id, assetRole: 'Straight' };
-			model.traverse((child) => {
-				child.userData = { ...child.userData, zoneId: p.id };
-			});
-			// Hide procedural texture once model is present.
-			mesh.visible = false;
-			group.add(model);
-		})();
-
+		surface.position.set((p.x1+p.x2)/2-halfW, .07, (p.z1+p.z2)/2-halfL);
+		surface.rotation.y = -angle;
+		surface.userData = { zoneId: p.id };
+		surface.receiveShadow = true;
+		group.add(surface);
 		if (selected || invalid) {
 			const edge = new THREE.LineSegments(
 				new THREE.EdgesGeometry(new THREE.BoxGeometry(len, 0.08, p.widthM)),
 				new THREE.LineBasicMaterial({ color: invalid ? '#ef4444' : '#38bdf8' })
 			);
-			edge.position.copy(mesh.position);
+			edge.position.copy(surface.position);
 			edge.rotation.y = -angle;
 			group.add(edge);
 		}
@@ -832,59 +789,19 @@
 		halfL: number,
 		selected: boolean
 	) {
-		if (fairStore.mode === 'simulate') {
-			const surface = new THREE.Mesh(
-				new THREE.PlaneGeometry(oa.widthM, oa.lengthM).rotateX(-Math.PI / 2),
-				new THREE.MeshLambertMaterial({ map: cleanPaving(oa.widthM, oa.lengthM), color: '#e3e9ec', side: THREE.DoubleSide })
-			);
-			surface.position.set(oa.x+oa.widthM/2-halfW, .035, oa.z+oa.lengthM/2-halfL);
-			surface.userData = { zoneId: oa.id };
-			surface.receiveShadow = true;
-			group.add(surface);
-			return;
-		}
-		const tex = createOpenAreaTexture(Boolean(oa.isAutoFilled));
-		tex.repeat.set(Math.max(1, Math.round(oa.widthM / 6)), Math.max(1, Math.round(oa.lengthM / 6)));
-		const geo = new THREE.PlaneGeometry(oa.widthM, oa.lengthM);
-		geo.rotateX(-Math.PI / 2);
-		const mesh = new THREE.Mesh(
-			geo,
-			new THREE.MeshBasicMaterial({
-				map: tex,
-				transparent: true,
-				depthWrite: false,
-				side: THREE.DoubleSide
-			})
+		const surface = new THREE.Mesh(
+			new THREE.PlaneGeometry(oa.widthM, oa.lengthM).rotateX(-Math.PI / 2),
+			new THREE.MeshLambertMaterial({ map: cleanPaving(oa.widthM, oa.lengthM), side: THREE.DoubleSide })
 		);
-		mesh.position.set(oa.x + oa.widthM / 2 - halfW, 0.03, oa.z + oa.lengthM / 2 - halfL);
-		mesh.userData = { zoneId: oa.id };
-		group.add(mesh);
-
-		// Mapped asset: path_plaza.glb as a wider open pedestrian gathering/circulation area visual.
-		void (async () => {
-			const template = await ensureModelTemplate(ASSETS.paths.plaza.url!);
-			if (!template || mesh.parent !== group) return;
-			const model = fitModelToFootprint(template, oa.widthM, oa.lengthM, 0.2, { uniformXZ: false });
-			model.position.set(oa.x + oa.widthM / 2 - halfW, 0.025, oa.z + oa.lengthM / 2 - halfL);
-			const { box } = measureBounds(model);
-			model.position.y += 0.025 - box.min.y;
-			model.userData = { zoneId: oa.id, assetRole: 'Plaza' };
-			model.traverse((child) => {
-				child.userData = { ...child.userData, zoneId: oa.id };
-			});
-			mesh.visible = false;
-			group.add(model);
-		})();
-
+		surface.position.set(oa.x+oa.widthM/2-halfW, .035, oa.z+oa.lengthM/2-halfL);
+		surface.userData = { zoneId: oa.id };
+		surface.receiveShadow = true;
+		group.add(surface);
 		const edge = new THREE.LineSegments(
 			new THREE.EdgesGeometry(new THREE.BoxGeometry(oa.widthM, 0.05, oa.lengthM)),
-			new THREE.LineBasicMaterial({
-				color: selected ? '#38bdf8' : oa.isAutoFilled ? '#059669' : '#34d399',
-				transparent: true,
-				opacity: oa.isAutoFilled ? 0.55 : 0.85
-			})
+			new THREE.LineBasicMaterial({ color: selected ? '#38bdf8' : '#34d399', transparent: true, opacity: 0.55 })
 		);
-		edge.position.copy(mesh.position);
+		edge.position.copy(surface.position);
 		group.add(edge);
 	}
 
