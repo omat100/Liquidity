@@ -16,6 +16,16 @@
 
 <aside class="sim-rail">
 	<section class="panel-section">
+		<button
+			type="button"
+			class="btn-evacuate"
+			disabled={fairStore.evacuating || fairStore.simState.status !== 'running' || fairStore.simState.agents.length === 0}
+			onclick={() => fairStore.evacuateSimulation()}
+		>
+			{fairStore.evacuating ? 'Evacuating…' : 'Evacuate'}
+		</button>
+	</section>
+	<section class="panel-section">
 		<div class="sec-head"><span>Scene controls</span></div>
 		<label class="field-row">
 			<span>Visitors · {fairStore.visitorCount}</span>
@@ -336,6 +346,21 @@
 		background: var(--bg-elevated);
 		border: 1px solid var(--border-strong);
 		color: var(--text-primary);
+	}
+
+	.btn-evacuate {
+		width: 100%;
+		padding: 8px 10px;
+		border-radius: 8px;
+		font-weight: 700;
+		font-size: 12px;
+		background: linear-gradient(135deg, #ef4444, #dc2626);
+		color: #fff;
+	}
+
+	.btn-evacuate:disabled {
+		opacity: 0.45;
+		cursor: not-allowed;
 	}
 
 	.adapter-status {
