@@ -466,21 +466,22 @@
 			}
 		}
 
-		// the parking lot on both sides of the road, one marking between each spot
+		// the parking lot on both sides of the road, a walkway along the road and a line between each spot
 		const asphalt = new THREE.MeshLambertMaterial({ color: '#5d6670' });
 		const marking = new THREE.MeshBasicMaterial({ color: '#f4f6f8' });
+		const gateX = (Number(GATE_TILE.split(',')[0]) + 0.5) * TILE_M - HALF;
 		for (const side of [-1, 1]) {
 			const lot = new THREE.Mesh(tilePlane, asphalt);
-			lot.scale.set(18, 1, 13);
-			lot.position.set(side * 12.5, 0.015, HALF + 9.5);
+			lot.scale.set(6.4, 1, 28);
+			lot.position.set(gateX + side * 5.2, 0.015, HALF + 17);
 			lot.receiveShadow = true;
 			scene.add(lot);
 		}
 		for (const spot of PARKING_SPOTS) {
 			for (const end of [-1, 1]) {
 				const line = new THREE.Mesh(tilePlane, marking);
-				line.scale.set(4.6, 1, 0.12);
-				line.position.set(spot.x - HALF, 0.025, spot.z - HALF + end * 1.5);
+				line.scale.set(4.8, 1, 0.12);
+				line.position.set(spot.x - HALF + Math.sign(spot.x - HALF - gateX) * 0.2, 0.025, spot.z - HALF + end * 1.8);
 				scene.add(line);
 			}
 		}
@@ -497,7 +498,7 @@
 			const z = (random() * 2 - 1) * 95;
 			const out = Math.max(Math.abs(x), Math.abs(z)) - HALF;
 			// keep clear of the road and the parking lot beside it
-			if (out < 5 || (z > HALF && Math.abs(x) < (z < HALF + 20 ? 24 : 8))) continue;
+			if (out < 5 || (z > HALF && Math.abs(x) < (z < HALF + 34 ? 12 : 8))) continue;
 			if (spots.some(([sx, sz]) => Math.hypot(sx - x, sz - z) < 4)) continue;
 			spots.push([x, z, random()]);
 		}

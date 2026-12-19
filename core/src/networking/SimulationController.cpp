@@ -262,15 +262,33 @@ namespace networking {
     void SimulationController::updateVehicles(float dt) {
         auto& crowd = ai::CrowdManager::getInstance();
         for (const auto& vehicle : vehicles) {
-            vehicle->update(dt);
+            // a moving car keeps its distance from the car in front of it
+            bool blocked = false;
+            const math::Vector2 forward = vehicle->direction();
+            bool earlier = true; // cars that came in on the same spot go one after another
+            for (const auto& other : vehicles) {
+                if (other == vehicle) {
+                    earlier = false;
+                    continue;
+                }
+                if (!vehicle->isMoving()) continue;
+                const math::Vector2 offset = other->getPosition() - vehicle->getPosition();
+                const float ahead = offset.x * forward.x + offset.y * forward.y;
+                const float beside = std::fabs(offset.x * forward.y - offset.y * forward.x);
+                const bool inFront = ahead > 0.01f || (math::magnitude(offset) < 0.01f && earlier);
+                if (inFront && ahead < 5.5f && beside < 1.6f) blocked = true;
+            }
+            vehicle->update(dt, blocked);
             if (crowd.needEmOut() && vehicle->getState() == object::Vehicle::State::Parked) vehicle->stopDropping();
             if (!vehicle->dropOff(dt)) continue;
             const math::Vector2 gate = vehicle->getGate();
-            auto person = std::make_unique<object::People>(math::Transform{vehicle->getSpot(), {0.0f, 0.0f}});
+            const math::Vector2 door = vehicle->door();
+            auto person = std::make_unique<object::People>(math::Transform{door, {0.0f, 0.0f}});
             person->setId(vehicle->nextPassengerId());
             person->setVehicleId(vehicle->getId());
             person->setSpeed(randomSpeed());
-            person->followRoute({{gate.x, gate.y + 3.0f}, gate});
+            // out between the cars to the sidewalk, along it to the gate
+            person->followRoute({vehicle->sidewalk(door.y), vehicle->sidewalk(gate.y + 3.0f), gate});
             userById[person->getId()] = person.get();
             outside.push_back(std::move(person));
         }
@@ -282,7 +300,8 @@ namespace networking {
             object::Vehicle* vehicle = findVehicle(person->getVehicleId());
             if (!person->isLeaving() && crowd.needEmOut() && vehicle) {
                 // everyone is being sent out, straight back to the car
-                person->leaveBy({{vehicle->getGate().x, vehicle->getGate().y + 3.0f}, vehicle->getSpot()});
+                const float back = vehicle->getGate().y + 3.0f;
+                person->leaveBy({vehicle->sidewalk(back), vehicle->sidewalk(vehicle->door().y), vehicle->door()});
                 continue;
             }
             auto taken = std::move(outside[i]);
@@ -412,7 +431,7 @@ namespace networking {
             if (object::Vehicle* vehicle = findVehicle(person->getVehicleId())) {
                 const math::Vector2 gate = vehicle->getGate();
                 auto walker = crowd.transferPerson(i);
-                walker->followRoute({{gate.x, gate.y + 3.0f}, vehicle->getSpot()});
+                walker->followRoute({vehicle->sidewalk(gate.y + 3.0f), vehicle->sidewalk(vehicle->door().y), vehicle->door()});
                 outside.push_back(std::move(walker));
                 continue;
             }
@@ -582,8 +601,16 @@ namespace networking {
                 const math::Vector2 gate{static_cast<float>(numberOr(*payload, "gateX", 0.0)),
                                          static_cast<float>(numberOr(*payload, "gateY", 0.0))};
                 const int passengers = std::max(1, static_cast<int>(numberOr(*payload, "passengers", 1)));
-                vehicles.push_back(std::make_unique<object::Vehicle>(
-                    id, stringOr(*payload, "model"), spot, walkways.getNearestFree(gate), passengers));
+                auto vehicle = std::make_unique<object::Vehicle>(
+                    id, stringOr(*payload, "model"), spot, walkways.getNearestFree(gate), passengers);
+                // join the back of the line of cars still coming up the road
+                math::Vector2 start = vehicle->getPosition();
+                for (const auto& other : vehicles) {
+                    const math::Vector2 at = other->getPosition();
+                    if (std::fabs(at.x - start.x) < 0.5f && at.y > start.y - 6.0f) start.y = at.y + 6.0f;
+                }
+                vehicle->setPosition(start);
+                vehicles.push_back(std::move(vehicle));
                 return updated("vehicle.add", requestId);
             }
 

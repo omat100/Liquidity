@@ -119,18 +119,14 @@ function gatePoint(tile: string): { x: number; z: number } {
 	};
 }
 
-/** Visitors who come by car or bike park beside the road outside the main gate, facing the road. */
-export const VEHICLE_MODELS = [
-	...['1980s-boxy-sedan', '1990s-family-sedan', '1990s-minivan', 'lime-green-hatchback-car'].map((name) => ({
-		url: `/models/vehicles/cars/${name}.glb`,
-		lengthM: 4.4,
-		seats: 4
-	})),
-	{ url: '/models/vehicles/bikes/cafe-racer-motorcycle.glb', lengthM: 2, seats: 2 }
-];
+/** Visitors who come by car park nose-in on either side of the road outside the main gate. */
+export const VEHICLE_MODELS = ['1980s-boxy-sedan', '1990s-family-sedan', '1990s-minivan', 'lime-green-hatchback-car'].map(
+	(name) => ({ url: `/models/vehicles/cars/${name}.glb`, lengthM: 4.4, seats: 4 })
+);
 const MAIN_GATE = gatePoint(GATE_TILE);
-export const PARKING_SPOTS = [PARK_SIZE_M + 7, PARK_SIZE_M + 13].flatMap((z) =>
-	[-17.5, -12, -6.5, 6.5, 12, 17.5].map((dx) => ({ x: MAIN_GATE.x + dx, z }))
+/** Every spot touches the road, so no car drives through another; nearest the gate first. */
+export const PARKING_SPOTS = Array.from({ length: 8 }, (_, i) => PARK_SIZE_M + 5 + i * 3.6).flatMap((z) =>
+	[-5.6, 5.6].map((dx) => ({ x: MAIN_GATE.x + dx, z }))
 );
 
 const gateRect: Rect = { x1: 23, z1: PARK_SIZE_M - 4, x2: 29, z2: PARK_SIZE_M };
