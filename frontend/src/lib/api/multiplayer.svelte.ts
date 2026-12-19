@@ -28,6 +28,22 @@ interface Login {
 	username: string;
 }
 
+/** The server understood the request and said no, unlike when it can't be reached. */
+class Refused extends Error {}
+
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+/** Finds the park id in a pasted code or invite link. */
+function parkIdFrom(text: string): string | null {
+	let id = text.trim();
+	try {
+		id = new URL(id).searchParams.get('park')?.trim() ?? '';
+	} catch {
+		// not a link, so it should be the code itself
+	}
+	return UUID.test(id) ? id.toLowerCase() : null;
+}
+
 class Multiplayer {
 	login = $state<Login | null>(this.load(TOKEN_KEY));
 	sessionId = $state<string | null>(null);
@@ -40,10 +56,13 @@ class Multiplayer {
 	error = $state<string | null>(null);
 	chat = $state.raw<ChatMessage[]>([]);
 	chatError = $state<string | null>(null);
+	/** The park from an opened invite link, until the player joins or says no. The name needs a login. */
+	invite = $state<{ id: string; name: string | null } | null>(null);
 	private chatSocket: WebSocket | null = null;
 
 	me = $derived(this.members.find((member) => member.member_id === this.memberId) ?? null);
 	isOwner = $derived(this.me?.role === 'Owner');
+	inviteLink = $derived(this.sessionId ? `${location.origin}/?park=${this.sessionId}` : '');
 
 	constructor() {
 		if (typeof window === 'undefined') return;
@@ -51,6 +70,13 @@ class Multiplayer {
 		gameStore.onAction = (name, args) => {
 			simulationAdapter.send({ type: 'game.action', name, args }).catch(() => {});
 		};
+		const invited = new URLSearchParams(location.search).get('park');
+		if (invited !== null) {
+			const id = parkIdFrom(invited);
+			if (id) this.invite = { id, name: null };
+			else this.error = 'This invite link is wrong.';
+		}
+		if (this.login && this.invite) this.run(() => this.loadInvite());
 		// back into the park this browser was playing in before a reload
 		const saved = this.load<{ id: string }>(SESSION_KEY);
 		if (this.login && saved) this.enter(saved.id).catch(() => this.forget());
@@ -89,7 +115,7 @@ class Multiplayer {
 			throw new Error('Your login ran out. Please log in again.');
 		}
 		const data = await response.json().catch(() => ({}));
-		if (!data.status) throw new Error(data.error ?? 'That didn’t work.');
+		if (!data.status) throw data.error ? new Refused(data.error) : new Error('That didn’t work.');
 		return data;
 	}
 
@@ -109,8 +135,7 @@ class Multiplayer {
 	logIn(email: string, password: string) {
 		return this.run(async () => {
 			const data = await this.auth('login', { email, password });
-			this.login = { token: data.access_token, username: data.user.username };
-			localStorage.setItem(TOKEN_KEY, JSON.stringify(this.login));
+			await this.loggedIn(data);
 		});
 	}
 
@@ -118,9 +143,44 @@ class Multiplayer {
 		return this.run(async () => {
 			await this.auth('create', { username, email, password });
 			const data = await this.auth('login', { email, password });
-			this.login = { token: data.access_token, username: data.user.username };
-			localStorage.setItem(TOKEN_KEY, JSON.stringify(this.login));
+			await this.loggedIn(data);
 		});
+	}
+
+	private async loggedIn(data: { access_token: string; user: { username: string } }) {
+		this.login = { token: data.access_token, username: data.user.username };
+		localStorage.setItem(TOKEN_KEY, JSON.stringify(this.login));
+		await this.loadInvite();
+	}
+
+	/** Looks up the park behind the opened invite link. */
+	private async loadInvite() {
+		if (!this.invite) return;
+		const { id } = this.invite;
+		const { session } = await this.look(id);
+		if (this.invite?.id === id) this.invite = { id, name: session.name };
+	}
+
+	/** Reads a park that is still open, dropping an invite to one that isn't. */
+	private async look(id: string) {
+		const data = await this.call('GET', `/${id}`).catch((err) => {
+			if (err instanceof Refused) return null;
+			throw err;
+		});
+		if (!data || data.session.status === 'Closed') {
+			if (this.invite?.id === id) this.dismissInvite();
+			throw new Error('This park has ended or the link is wrong.');
+		}
+		return data;
+	}
+
+	/** Forgets the invite, also in the address so a reload doesn't bring it back. */
+	dismissInvite() {
+		this.invite = null;
+		const url = new URL(location.href);
+		if (!url.searchParams.has('park')) return;
+		url.searchParams.delete('park');
+		history.replaceState(history.state, '', url);
 	}
 
 	logOut() {
@@ -138,10 +198,15 @@ class Multiplayer {
 		});
 	}
 
-	join(id: string) {
+	/** Joins with a park code or an invite link. */
+	join(text: string) {
 		return this.run(async () => {
-			await this.call('POST', `/${id.trim()}/join`);
-			await this.enter(id.trim());
+			const id = parkIdFrom(text);
+			if (!id) throw new Error('That isn’t a park code or invite link.');
+			const { members } = await this.look(id);
+			// members come back in without joining twice
+			if (!members.some((member: Member) => member.user_id === this.userId())) await this.call('POST', `/${id}/join`);
+			await this.enter(id);
 		});
 	}
 
@@ -173,18 +238,22 @@ class Multiplayer {
 
 	/** Opens the shared park's room. */
 	private async enter(id: string) {
-		const data = await this.call('GET', `/${id}`);
+		const data = await this.look(id);
+		const me = data.members.find((member: Member) => member.user_id === this.userId());
+		if (!me) throw new Error('You are not in this park.');
 		this.sessionId = id;
 		this.name = data.session.name;
 		this.status = data.session.status;
 		this.members = data.members;
-		this.memberId = data.members.find((member: Member) => member.user_id === this.userId())?.member_id ?? null;
+		this.memberId = me.member_id;
 		localStorage.setItem(SESSION_KEY, JSON.stringify({ id }));
 		simulationAdapter.useServer(
 			`${ROOM_URL.replace(/^http/, 'ws')}/sessions/${id}/ws?token=${encodeURIComponent(this.login!.token)}`
 		);
 		this.share();
 		this.openChat(id);
+		// an invite to another park waits until this one is left
+		if (!this.invite || this.invite.id === id) this.dismissInvite();
 	}
 
 	/** Opens the park's chat, the server only sends us other players' messages. */

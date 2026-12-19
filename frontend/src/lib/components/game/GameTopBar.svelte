@@ -5,7 +5,8 @@
 	import GameMultiplayer from './GameMultiplayer.svelte';
 
 	let menuOpen = $state(false);
-	let playersOpen = $state(false);
+	// an opened invite link shows its park, or what's wrong with the link
+	let playersOpen = $state(!!(multiplayer.invite || multiplayer.error));
 	let confirming = $state(false);
 
 	function newPark() {

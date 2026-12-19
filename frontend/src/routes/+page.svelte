@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
+	import { multiplayer } from '#lib/api/multiplayer.svelte.js';
 	import EditSidebar from '#lib/components/EditSidebar.svelte';
 	import GameView from '#lib/components/game/GameView.svelte';
 	import FairCanvas3D from '#lib/components/FairCanvas3D.svelte';
@@ -6,6 +8,11 @@
 	import SimulatePanel from '#lib/components/SimulatePanel.svelte';
 	import TopBar from '#lib/components/TopBar.svelte';
 	import { fairStore } from '#lib/stores/fairStore.svelte.js';
+
+	onMount(() => {
+		// invite links open the game, where the player can join
+		if (multiplayer.invite || multiplayer.error) fairStore.setMode('game');
+	});
 </script>
 
 {#if fairStore.mode === 'game'}

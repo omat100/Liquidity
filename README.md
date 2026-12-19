@@ -476,7 +476,7 @@ Multiplayer is opened from the game's **Play together** panel.
 
 - Login and sign-up go through Flask.
 - Creating a park creates a Rust session and starts it immediately.
-- Joining uses the session UUID as the park code.
+- Joining uses an invite link (`/?park=<session UUID>`) or the session UUID as the park code.
 - The owner's browser is the authority for game state.
 - Guests receive the owner's full park snapshots and send actions back to the owner.
 - Roles control editing and management.
@@ -844,11 +844,20 @@ Chat rules:
 
 1. Open **Game** and choose **Play together**.
 2. Create an account or log in. Flask returns a JWT.
-3. Create a park or paste a park code.
+3. Create a park, or paste a park code or invite link.
 4. Creating a park makes the player the Owner and starts the session immediately.
 5. Joining a session adds the player as an Editor.
 6. The Owner can start a waiting session, change roles, remove members, or end the session.
 7. Members can leave; the Owner must end the session instead.
+
+### Invite links
+
+**Copy invite link** in the **Play together** panel copies `<site origin>/?park=<session UUID>`. Opening it starts Game mode, asks for a login if needed, and then asks before joining. A player who is already in another park has to leave or end it first.
+
+- The link uses the address the sender has open, so a `localhost` link only works on that machine.
+- A deployed frontend needs `VITE_AUTH_URL` and `VITE_ROOM_URL` set at build time, and its origin listed in Flask's `CORS_ORIGINS`.
+- Links stop working when the park ends or the Rust server restarts, because sessions are kept in memory.
+- Anyone with the link and an account can join as an Editor, up to 8 players per park.
 
 ### Roles
 

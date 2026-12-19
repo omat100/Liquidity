@@ -9,7 +9,8 @@
 	let password = $state('');
 	let parkName = $state('');
 	let joinId = $state('');
-	let copied = $state(false);
+	let copied = $state<'link' | 'code' | null>(null);
+	let showLink = $state(false);
 
 	function submit(event: SubmitEvent) {
 		event.preventDefault();
@@ -17,10 +18,15 @@
 		else multiplayer.logIn(email, password);
 	}
 
-	function copy() {
-		navigator.clipboard?.writeText(multiplayer.sessionId ?? '');
-		copied = true;
-		setTimeout(() => (copied = false), 1500);
+	async function copy(what: 'link' | 'code') {
+		try {
+			await navigator.clipboard.writeText(what === 'link' ? multiplayer.inviteLink : (multiplayer.sessionId ?? ''));
+			copied = what;
+			setTimeout(() => (copied = null), 1500);
+		} catch {
+			// no clipboard here: the code is already on screen, so show the link too
+			if (what === 'link') showLink = true;
+		}
 	}
 
 	const roleOf = (member: Member, role: string) => multiplayer.setRole(member, role as Role);
@@ -33,6 +39,9 @@
 	</header>
 
 	{#if !multiplayer.login}
+		{#if multiplayer.invite}
+			<p>You’re invited to a park. Log in to join.</p>
+		{/if}
 		<form onsubmit={submit}>
 			{#if signingUp}
 				<input placeholder="Username" autocomplete="username" bind:value={username} required minlength="3" />
@@ -44,6 +53,14 @@
 				{signingUp ? 'I already have an account' : 'New here? Create an account'}
 			</button>
 		</form>
+	{:else if !multiplayer.sessionId && multiplayer.invite}
+		{@const invite = multiplayer.invite}
+		<p>Hi <b>{multiplayer.login.username}</b>! Join <b>{invite.name ?? 'this park'}</b>?</p>
+		<div class="row">
+			<button type="button" class="go" disabled={multiplayer.busy} onclick={() => multiplayer.join(invite.id)}>Join</button>
+			<button type="button" disabled={multiplayer.busy} onclick={() => multiplayer.dismissInvite()}>Not now</button>
+		</div>
+		<button type="button" class="link" onclick={() => multiplayer.logOut()}>Log out</button>
 	{:else if !multiplayer.sessionId}
 		<p>Hi <b>{multiplayer.login.username}</b>! Build a park with friends.</p>
 		<div class="row">
@@ -52,15 +69,25 @@
 		</div>
 		<p class="small">Your current park becomes the shared one. You keep the coins.</p>
 		<div class="row">
-			<input placeholder="Paste a park code" bind:value={joinId} />
+			<input placeholder="Paste a park code or link" bind:value={joinId} />
 			<button type="button" class="go" disabled={multiplayer.busy || !joinId.trim()} onclick={() => multiplayer.join(joinId)}>Join</button>
 		</div>
 		<button type="button" class="link" onclick={() => multiplayer.logOut()}>Log out</button>
 	{:else}
+		{#if multiplayer.invite && multiplayer.invite.id !== multiplayer.sessionId}
+			<p class="small">
+				You’re invited to <b>{multiplayer.invite.name ?? 'another park'}</b>. {multiplayer.isOwner ? 'End' : 'Leave'} this park first to join it.
+				<button type="button" class="link" onclick={() => multiplayer.dismissInvite()}>Not now</button>
+			</p>
+		{/if}
 		<p><b>{multiplayer.name}</b> · {multiplayer.isOwner ? 'you own it' : `you are ${multiplayer.me?.role === 'Viewer' ? 'watching' : 'building'}`}</p>
+		<button type="button" class="go" onclick={() => copy('link')}>{copied === 'link' ? 'Link copied' : 'Copy invite link'}</button>
+		{#if showLink}
+			<code class="full">{multiplayer.inviteLink}</code>
+		{/if}
 		<div class="row">
 			<code title="Friends join with this code">{multiplayer.sessionId}</code>
-			<button type="button" onclick={copy}>{copied ? 'Copied' : 'Copy'}</button>
+			<button type="button" onclick={() => copy('code')}>{copied === 'code' ? 'Copied' : 'Copy code'}</button>
 		</div>
 		<ul>
 			{#each multiplayer.members as member (member.member_id)}
@@ -215,6 +242,10 @@
 		background: #f1e2c2;
 		font-size: 12px;
 		user-select: all;
+	}
+
+	.full {
+		overflow-wrap: anywhere;
 	}
 
 	ul {
