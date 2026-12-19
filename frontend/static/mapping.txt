@@ -2,7 +2,7 @@ ASSET MAPPING SPECIFICATION
 
 Purpose
 
-Map the available GLB assets to simulation components in the Indian Mela
+Map the available GLB assets to simulation components in the Indian 
 winter theme park. Use the exact model paths below. Paths are relative
 to the project’s static directory, so the runtime URL should normally be
 /<modelPath> (for example, /models/paths/snow_ground.glb or
