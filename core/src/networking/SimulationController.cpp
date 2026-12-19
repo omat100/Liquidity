@@ -463,9 +463,15 @@ namespace networking {
                 return updated("simulation.reset", requestId);
             }
 
+            if (type == "user.letEmIn") {
+                ai::CrowdManager::getInstance().needEmOut(false);
+                return updated("user.letEmIn", requestId);
+            }
+
             if (!payload) return error(requestId, "Missing payload object");
 
             if (type == "user.add") {
+                if (ai::CrowdManager::getInstance().needEmOut()) return updated("user.add", requestId);
                 std::string id = stringOr(*payload, "id");
                 if (id.empty()) id = "user-" + std::to_string(nextUserId++);
                 else if (userById.count(id)) return error(requestId, "User id already exists");
@@ -533,6 +539,18 @@ namespace networking {
                                          static_cast<float>(numberOr(*payload, "y", 0.0))};
                 ai::CrowdManager::getInstance().sendOut(index, walkways.getNearestFree(gate), walkways);
                 return updated("user.leave", requestId);
+            }
+
+            if (type == "user.allLeave"){
+                ai::ShopManager::getInstance().releaseAllPeople();
+                ai::CrowdManager::getInstance().needEmOut(true);
+                const math::Vector2 gate{static_cast<float>(numberOr(*payload, "x", 0.0)),
+                                         static_cast<float>(numberOr(*payload, "y", 0.0))};
+                const size_t total = ai::CrowdManager::getInstance().getTotalPeople();
+                for(size_t i = 0; i < total; i++){
+                    ai::CrowdManager::getInstance().sendOut(i, walkways.getNearestFree(gate), walkways);
+                }
+                return updated("user.allLeave", requestId);
             }
 
             if (type == "user.assignShop") {

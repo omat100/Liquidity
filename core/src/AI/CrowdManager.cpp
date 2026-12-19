@@ -82,7 +82,10 @@ namespace ai{
     size_t CrowdManager::getTotalPeople() {
         return people.size();
     }
-    void CrowdManager::reset() { people.clear(); }
+    void CrowdManager::reset() {
+        people.clear();
+        sendEmOut = false;
+    }
     std::unique_ptr<object::People> CrowdManager::transferPerson(size_t index) {
         if (index >= people.size()) {
             return nullptr;

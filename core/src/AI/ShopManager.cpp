@@ -57,5 +57,8 @@ namespace ai {
     void ShopManager::clearPeople() {
         for (const auto& shop : shops) shop->clear();
     }
+    void ShopManager::releaseAllPeople() {
+        for (const auto& shop : shops) shop->releaseAll();
+    }
     void ShopManager::reset() { shops.clear(); }
 }

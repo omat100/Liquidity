@@ -28,6 +28,7 @@ namespace ai {
             bool removeShop(const object::Building* building);
             void update(float dt);
             void clearPeople();
+            void releaseAllPeople();
             void reset();
             // std::unique_ptr<object::Building> transferPerson(size_t index);
     };

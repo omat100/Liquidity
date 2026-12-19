@@ -18,6 +18,7 @@ namespace ai {
             std::vector<navigation::Block> visitorZones, staffZones; // ground each kind may not stand on
             const navigation::Road& roadFor(const object::People* person, const navigation::Road& road) const;
             bool isAllowed(const object::People* person, const math::Vector2& position) const;
+            bool sendEmOut = false;
         public:
             static CrowdManager* current; // set by SimulationController before it works on its world
             CrowdManager() = default;
@@ -44,5 +45,7 @@ namespace ai {
             void assignRandomShops(const navigation::Road& road);
             void reroute(const navigation::Road& road);
             void update(float dt, const navigation::Road& road, const std::vector<const object::People*>& others);
+            bool needEmOut() const {return sendEmOut;}
+            void needEmOut(bool sendEmOut) { this->sendEmOut = sendEmOut; }
     };
 }
