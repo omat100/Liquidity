@@ -47,6 +47,16 @@
 	const vehiclesGroup = new THREE.Group();
 	scene.add(itemsGroup, plantsGroup, tilesGroup, zonesGroup, fenceGroup, ghostGroup, crowdGroup, vehiclesGroup);
 
+	// World coordinates are centred on the park. These attractions sit beyond its fence.
+	const exteriorAttractions = [
+		{ key: 'igloo', x: -HALF - 11, z: 20 },
+		{ key: 'igloo', x: -HALF - 11, z: -20 },
+		{ key: 'igloo', x: -20, z: -HALF - 11 },
+		{ key: 'igloo', x: 20, z: -HALF - 11 },
+		{ key: 'igloo', x: HALF + 11, z: -20 },
+		{ key: 'igloo', x: HALF + 11, z: 20 }
+	];
+
 	/** time only runs while the ride does */
 	const built = new Map<string, { item: ParkItem; model: ItemModel; time: number }>();
 	const broken = $derived(gameStore.items.filter((item) => gameStore.isBroken(item.id)));
@@ -420,13 +430,14 @@
 
 	function buildWorld(baked: BakedImages) {
 		scene.background = new THREE.Color('#d5e6f2');
-		scene.fog = new THREE.Fog('#d5e6f2', 120, 230);
+		scene.fog = new THREE.Fog('#d5e6f2', 180, 320);
 		scene.add(new THREE.AmbientLight('#e6f2ff', 1.6));
 		const sun = new THREE.DirectionalLight('#fff2d9', 2.2);
-		sun.position.set(-28, 55, 24);
+		sun.position.set(-40, 80, 35);
 		sun.castShadow = true;
 		sun.shadow.mapSize.set(2048, 2048);
-		Object.assign(sun.shadow.camera, { left: -42, right: 42, top: 42, bottom: -42, near: 1, far: 140 });
+		Object.assign(sun.shadow.camera, { left: -68, right: 68, top: 68, bottom: -68, near: 1, far: 210 });
+		sun.shadow.camera.updateProjectionMatrix();
 		sun.shadow.bias = -0.0006;
 		sun.shadow.normalBias = 0.05;
 		sun.shadow.radius = 5;
@@ -441,6 +452,13 @@
 			return map;
 		};
 		scene.add(createFairGround(PARK_SIZE_M, PARK_SIZE_M, false));
+
+		for (const { key, x, z } of exteriorAttractions) {
+			const def = getGameItem(key)!;
+			const { group } = createItemModel(def, def.size ?? 'small');
+			group.position.set(x, 0, z);
+			scene.add(group);
+		}
 
 		for (const [shape, image] of Object.entries(baked.paths)) {
 			tileMaterials.set(
@@ -507,8 +525,13 @@
 			const x = (random() * 2 - 1) * 95;
 			const z = (random() * 2 - 1) * 95;
 			const out = Math.max(Math.abs(x), Math.abs(z)) - HALF;
-			// keep clear of the road and the parking lot beside it
-			if (out < 5 || (z > HALF && Math.abs(x) < (z < HALF + 34 ? 12 : 8))) continue;
+			// Leave room for tree canopies around the fence, road and parking lot.
+			if (out < 10 || (z > HALF && Math.abs(x) < (z < HALF + 50 ? 17 : 10))) continue;
+			if (exteriorAttractions.some((asset) => {
+				const def = getGameItem(asset.key)!;
+				const { widthM, depthM } = getItemFootprint(def, def.size ?? 'small');
+				return Math.abs(x - asset.x) < widthM / 2 + 8 && Math.abs(z - asset.z) < depthM / 2 + 8;
+			})) continue;
 			if (spots.some(([sx, sz]) => Math.hypot(sx - x, sz - z) < 4)) continue;
 			spots.push([x, z, random()]);
 		}
@@ -690,13 +713,13 @@
 		host.append(renderer.domElement);
 
 		// the camera looks down at an angle, like the parks in tycoon games
-		camera.position.set(44, 56, 62);
+		camera.position.set(88, 112, 125);
 		controls = new MapControls(camera, renderer.domElement);
 		controls.target.set(0, 0, 2);
 		controls.enableDamping = true;
 		controls.dampingFactor = 0.12;
 		controls.minDistance = 18;
-		controls.maxDistance = 115;
+		controls.maxDistance = 220;
 		controls.minPolarAngle = 0.25;
 		controls.maxPolarAngle = 1.18;
 		controls.addEventListener('change', () => {

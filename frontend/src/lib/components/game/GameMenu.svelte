@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { fade, fly } from 'svelte/transition';
-	import { MECHANICS, GAME_CATEGORIES, GAME_ITEMS, getGameItem, getItemFootprint, getItemVisitors } from '#lib/data/gameCatalog.js';
+	import { MECHANICS, GAME_CATEGORIES, GAME_ITEMS, EXTERIOR_KEYS, getGameItem, getItemFootprint, getItemVisitors } from '#lib/data/gameCatalog.js';
 	import { gameStore } from '#lib/stores/gameStore.svelte.js';
 
-	const items = $derived(GAME_ITEMS.filter((item) => item.category === gameStore.category));
+	const items = $derived(GAME_ITEMS.filter((item) => item.category === gameStore.category && !EXTERIOR_KEYS.has(item.key)));
 	const category = $derived(GAME_CATEGORIES.find((entry) => entry.key === gameStore.category));
 	const placing = $derived(gameStore.placing);
 	const hint = $derived.by(() => {

@@ -1,6 +1,7 @@
 import { simulationAdapter, type SimulationFrame, type VehicleFrame } from '#lib/api/simAdapter.js';
 import {
 	getGameItem,
+	EXTERIOR_KEYS,
 	getItemFootprint,
 	getItemVisitors,
 	getUpgrade,
@@ -17,9 +18,9 @@ type PaintKind = NonNullable<GameItemDef['tile']>;
 import type { BackendAgentFrame } from '#lib/types/fair.js';
 import { snapToGrid } from '#lib/utils/units.js';
 
-export const PARK_SIZE_M = 52;
+export const PARK_SIZE_M = 84;
 export const TILE_M = 4;
-export const GATE_TILE = '6,12';
+export const GATE_TILE = '10,20';
 const START_COINS = 1000;
 const MAX_VISITORS = 120;
 const SAVE_KEY = 'markettwin-park-v1';
@@ -43,6 +44,7 @@ interface ItemStats {
 }
 
 interface SavedPark {
+	attractionLayoutVersion?: number;
 	items: ParkItem[];
 	tiles: Record<string, TileKind>;
 	zones?: Record<string, ZoneKind>;
@@ -138,12 +140,83 @@ export const PARKING_SPOTS = Array.from({ length: 8 }, (_, i) => PARK_SIZE_M + 5
 	[-5.6, 5.6].map((dx) => ({ x: MAIN_GATE.x + dx, z }))
 );
 
-const gateRect: Rect = { x1: 23, z1: PARK_SIZE_M - 4, x2: 29, z2: PARK_SIZE_M };
+const gateRect: Rect = { x1: 39, z1: PARK_SIZE_M - 4, x2: 45, z2: PARK_SIZE_M };
 
-function emptyPark(): SavedPark {
-	return { items: [], tiles: { [GATE_TILE]: 'gate' }, zones: {}, stats: {}, coins: START_COINS };
+const PARK_ATTRACTIONS: Array<[string, number, number]> = [
+	['cafe', 28, 73],
+	['iceRink', 57, 72]
+];
+
+/** Place the two attractions near the entrance, avoiding existing objects and paths. */
+function addParkAttractions(park: SavedPark): SavedPark {
+	const items = [...park.items];
+	const occupied = [...Object.keys(park.tiles), ...Object.keys(park.zones ?? {})].map(tileRect);
+	for (const [key, preferredX, preferredZ] of PARK_ATTRACTIONS) {
+		if (items.some((item) => item.key === key)) continue;
+		const def = getGameItem(key)!;
+		const size = def.size ?? 'small';
+		const fits = (x: number, z: number) => {
+			const body = bodyRect(def, size, x, z, 0.5);
+			const line = lineRect(def, size, x, z);
+			const inside = (r: Rect) => r.x1 >= 1 && r.z1 >= 1 && r.x2 <= PARK_SIZE_M - 1 && r.z2 <= PARK_SIZE_M - 1;
+			if (!inside(body) || (line && !inside(line))) return false;
+			if (overlaps(body, gateRect) || (line && overlaps(line, gateRect))) return false;
+			if (occupied.some((r) => overlaps(body, r) || (line && overlaps(line, r)))) return false;
+			return !items.some((item) => {
+				const other = getGameItem(item.key)!;
+				const r = bodyRect(other, item.size, item.x, item.z, 0.5);
+				const q = lineRect(other, item.size, item.x, item.z);
+				return overlaps(body, r) || (line && overlaps(line, r)) || (q && (overlaps(body, q) || (line && overlaps(line, q))));
+			});
+		};
+		const candidates = [{ x: preferredX, z: preferredZ }];
+		for (let z = 5; z < PARK_SIZE_M - 4; z++) {
+			for (let x = 5; x < PARK_SIZE_M - 4; x++) candidates.push({ x, z });
+		}
+		candidates.sort((a, b) =>
+			Math.hypot(a.x - preferredX, a.z - preferredZ) - Math.hypot(b.x - preferredX, b.z - preferredZ)
+		);
+		const spot = candidates.find(({ x, z }) => fits(x, z));
+		if (spot) {
+			let id = 'park-' + key;
+			while (items.some((item) => item.id === id)) id += '-new';
+			items.push({ id, key, size, ...spot, spent: 0 });
+		}
+	}
+	return { ...park, items, attractionLayoutVersion: 3 };
 }
 
+function emptyPark(): SavedPark {
+	return addParkAttractions({ items: [], tiles: { [GATE_TILE]: 'gate' }, zones: {}, stats: {}, coins: START_COINS });
+}
+
+/** Centre the old park in the expanded area and retain its paths, objects and balance. */
+function expandSavedPark(park: SavedPark): SavedPark {
+	const offset = 16;
+	const tileOffset = offset / TILE_M;
+	const removed = park.items.filter((item) => ['cafe', 'iceRink', 'igloo'].includes(item.key));
+	const stats = { ...park.stats };
+	for (const item of removed) delete stats[item.id];
+	const shiftTiles = <T>(tiles: Record<string, T>): Record<string, T> => Object.fromEntries(
+		Object.entries(tiles).map(([tile, kind]) => {
+			const [x, z] = tile.split(',').map(Number);
+			return [(x + tileOffset) + ',' + (z + tileOffset), kind];
+		})
+	);
+	const tiles = shiftTiles(park.tiles);
+	// The old entrance is now an interior path tile.
+	if (tiles['10,16'] === 'gate') tiles['10,16'] = 'path';
+	tiles[GATE_TILE] = 'gate';
+	return addParkAttractions({
+		...park,
+		items: park.items.filter((item) => !['cafe', 'iceRink', 'igloo'].includes(item.key))
+			.map((item) => ({ ...item, x: item.x + offset, z: item.z + offset })),
+		tiles,
+		zones: shiftTiles(park.zones ?? {}),
+		stats,
+		coins: park.coins + removed.reduce((sum, item) => sum + (item.spent || 0), 0)
+	});
+}
 function loadPark(): SavedPark {
 	try {
 		const raw = typeof localStorage === 'undefined' ? null : localStorage.getItem(SAVE_KEY);
@@ -153,16 +226,27 @@ function loadPark(): SavedPark {
 		// gates used to stand anywhere as items, now they are fence tiles: pay those back
 		const isOldGate = (item: ParkItem) => !!getGameItem(item.key)?.tile;
 		const refund = saved.items.filter(isOldGate).reduce((sum, item) => sum + (item.spent || 0), 0);
-		return {
+		const park: SavedPark = {
+			attractionLayoutVersion: saved.attractionLayoutVersion,
 			items: saved.items.filter(
 				(item) => getGameItem(item.key) && !isOldGate(item) && Number.isFinite(item.x) && Number.isFinite(item.z)
 			),
-			tiles: { ...saved.tiles, [GATE_TILE]: 'gate' },
+			tiles: { ...saved.tiles, ...((saved.attractionLayoutVersion ?? 0) >= 3 ? { [GATE_TILE]: 'gate' as const } : {}) },
 			zones: saved.zones ?? {},
 			stats: saved.stats ?? {},
 			coins: Math.max(0, saved.coins) + refund,
 			mechanics: Math.max(0, Math.min(MECHANICS.max, Math.floor(saved.mechanics ?? 0) || 0))
 		};
+		if ((park.attractionLayoutVersion ?? 0) < 3) {
+			const updated = expandSavedPark(park);
+			try {
+				localStorage.setItem(SAVE_KEY, JSON.stringify(updated));
+			} catch {
+				// The updated layout can still be displayed if storage is unavailable.
+			}
+			return updated;
+		}
+		return park;
 	} catch {
 		return emptyPark();
 	}
@@ -616,6 +700,7 @@ class GameStore {
 		});
 		try {
 			const park: SavedPark = {
+				attractionLayoutVersion: 3,
 				items: this.items,
 				tiles: this.tiles,
 				zones: this.zones,
@@ -652,6 +737,11 @@ class GameStore {
 
 	startPlacing(key: string) {
 		const def = getGameItem(key)!;
+		if (EXTERIOR_KEYS.has(key)) return;
+		if ((key === 'cafe' || key === 'iceRink') && this.items.some((item) => item.key === key)) {
+			this.say(`Your park already has a ${def.name}. Select it to move it.`);
+			return;
+		}
 		if (this.coins < def.price) {
 			this.say(`You need ${def.price - this.coins} more coins.`);
 			return;
@@ -680,6 +770,8 @@ class GameStore {
 
 	canPlace(key: string, size: GameSize, x: number, z: number, ignoreId: string | null = null): boolean {
 		const def = getGameItem(key)!;
+		if (EXTERIOR_KEYS.has(key)) return false;
+		if ((key === 'cafe' || key === 'iceRink') && this.items.some((item) => item.key === key && item.id !== ignoreId)) return false;
 		const body = bodyRect(def, size, x, z);
 		const line = lineRect(def, size, x, z);
 		const wide = bodyRect(def, size, x, z, 0.5);
