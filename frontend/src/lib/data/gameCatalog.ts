@@ -63,8 +63,7 @@ export const GAME_ITEMS: GameItemDef[] = [
 	{ key: 'pine', category: 'landscaping', name: 'Tall Pine', blurb: 'The king of the forest.', price: 20, url: ASSETS.trees.winterPine.url, heightM: 7.5, roomM: 1.8, trunkM: 0.6 },
 	{ key: 'oak', category: 'landscaping', name: 'Winter Oak', blurb: 'Bare branches, lots of charm.', price: 25, url: ASSETS.trees.winterOak.url, heightM: 6, roomM: 1.8, trunkM: 0.8 },
 	{ key: 'globe', category: 'landscaping', name: 'Globe Lamp', blurb: 'A soft glow for the evening.', price: 15, url: ASSETS.lights.parkGlobe.url, heightM: 3.4, roomM: 1, trunkM: 0.3 },
-	{ key: 'gaslamp', category: 'landscaping', name: 'Gas Lamp', blurb: 'Old-town winter feeling.', price: 18, url: ASSETS.lights.victorianGas.url, heightM: 3.6, roomM: 1, trunkM: 0.3 },
-	{ key: 'gate', category: 'landscaping', name: 'Decorative Gate', blurb: 'A snowy arch for your park.', price: 80, url: null, footprint: { widthM: 6, depthM: 1.5 }, trunkM: 0.8 }
+	{ key: 'gaslamp', category: 'landscaping', name: 'Gas Lamp', blurb: 'Old-town winter feeling.', price: 18, url: ASSETS.lights.victorianGas.url, heightM: 3.6, roomM: 1, trunkM: 0.3 }
 ];
 
 /** Rides wear out and break down. Everything else always works. */

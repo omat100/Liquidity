@@ -10,6 +10,7 @@
 		if (!placing) return '';
 		const def = getGameItem(placing.key)!;
 		if (def.tile === 'erase') return 'Drag over tiles to remove them';
+		if (def.tile === 'gate') return 'Click along the fence to add a gate';
 		if (def.tile) return 'Click or drag on the snow to draw';
 		return placing.moveId ? `Choose a new spot for ${def.name}` : `Click on the snow to place ${def.name}`;
 	});

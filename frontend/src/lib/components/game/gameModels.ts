@@ -80,8 +80,8 @@ export function createSign(text: string, color: string, widthM: number, heightM:
 }
 
 /** Warming tent: no model exists, so it is built from simple shapes. */
-/** The park's gate: two red pillars with snowy roofs, the main one also has the park's name. */
-export function createGate(sign: string | null): THREE.Group {
+/** A gate of the park: two red pillars with snowy roofs and the park's name between them. */
+export function createGate(): THREE.Group {
 	const gate = new THREE.Group();
 	const red = new THREE.MeshLambertMaterial({ color: '#d8403a' });
 	const snowy = new THREE.MeshLambertMaterial({ color: '#ffffff' });
@@ -93,15 +93,9 @@ export function createGate(sign: string | null): THREE.Group {
 		roof.rotation.y = Math.PI / 4;
 		gate.add(pillar, roof);
 	}
-	if (sign) {
-		const board = createSign(sign, '#d8403a', 6, 1.1);
-		board.position.y = 3.7;
-		gate.add(board);
-	} else {
-		const beam = new THREE.Mesh(new THREE.BoxGeometry(6.8, 0.5, 0.5), red);
-		beam.position.y = 3.6;
-		gate.add(beam);
-	}
+	const board = createSign('WINTER PARK', '#d8403a', 6, 1.1);
+	board.position.y = 3.7;
+	gate.add(board);
 	gate.traverse((child) => (child.castShadow = true));
 	return gate;
 }
@@ -189,18 +183,7 @@ export function createItemModel(def: GameItemDef, size: GameSize): ItemModel {
 	let animate: ItemModel['animate'] = null;
 	const source = getModel(def.url);
 
-	if (def.key === 'gate') {
-		const red = lambert('#d8403a');
-		const snow = lambert('#ffffff');
-		for (const x of [-widthM / 2 + 0.4, widthM / 2 - 0.4]) {
-			part(group, new THREE.BoxGeometry(0.8, 4, 0.8), red, x, 2, 0);
-			part(group, new THREE.ConeGeometry(0.85, 1, 4), snow, x, 4.5, 0);
-		}
-		const sign = createSign('WINTER PARK', '#d8403a', widthM, 1.1);
-		sign.position.y = 3.7;
-		group.add(sign);
-	}
-	else if (def.key === 'heater') group.add(createTent(widthM, depthM));
+	if (def.key === 'heater') group.add(createTent(widthM, depthM));
 	else if (def.key === 'stage') group.add(createStage(widthM, depthM));
 	else if (!source) {
 		part(group, new THREE.BoxGeometry(widthM, 2, depthM), lambert('#b98a5a'), 0, 1, 0);
@@ -516,7 +499,7 @@ export function bakeImages(
 		if (def.tile === 'erase') continue;
 		let object: THREE.Object3D;
 		let direction = new THREE.Vector3(0.6, 0.5, 1);
-		if (def.tile === 'gate') object = createGate(null);
+		if (def.tile === 'gate') object = createGate();
 		else if (def.tile === 'noEntry' || def.tile === 'staffOnly' || def.tile === 'free') {
 			// a zone is a coloured square on the snow
 			object = new THREE.Mesh(new THREE.BoxGeometry(4, 0.3, 4),

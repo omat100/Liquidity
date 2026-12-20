@@ -1,8 +1,11 @@
 import * as THREE from 'three';
 import { getGameSnowCanvas } from './game/gameModels.js';
 
-/** The ground used by both the simulation and the game, centered on the origin. */
-export function createFairGround(width: number, length: number, entranceWidth = 0): THREE.Group {
+export const KERB_HEIGHT_M = 0.45;
+export const kerbMaterial = new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.5 });
+
+/** The ground used by both the simulation and the game, centered on the origin. The game draws its own kerb, open at the gates. */
+export function createFairGround(width: number, length: number, withKerb = true): THREE.Group {
 	const ground = new THREE.Group();
 	const halfW = width / 2;
 	const halfL = length / 2;
@@ -31,22 +34,16 @@ export function createFairGround(width: number, length: number, entranceWidth = 
 		new THREE.LineBasicMaterial({ color: '#436480', transparent: true, opacity: 0.68 })
 	));
 
-	const border = new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.5 });
-	const edges: Array<[number, number, number, number, number]> = [
-		[width + 0.4, 0.3, 0, -halfL, 0],
-		[0.3, length, -halfW, 0, 0],
-		[0.3, length, halfW, 0, 0]
+	if (!withKerb) return ground;
+	const edges: Array<[number, number, number, number]> = [
+		[width + 0.4, 0.3, 0, -halfL],
+		[width + 0.4, 0.3, 0, halfL],
+		[0.3, length, -halfW, 0],
+		[0.3, length, halfW, 0]
 	];
-	if (entranceWidth > 0 && entranceWidth < width) {
-		const side = (width - entranceWidth) / 2;
-		edges.push([side, 0.3, -(entranceWidth + side) / 2, halfL, 0]);
-		edges.push([side, 0.3, (entranceWidth + side) / 2, halfL, 0]);
-	} else {
-		edges.push([width + 0.4, 0.3, 0, halfL, 0]);
-	}
 	for (const [w, d, x, z] of edges) {
-		const edge = new THREE.Mesh(new THREE.BoxGeometry(w, 0.45, d), border);
-		edge.position.set(x, 0.22, z);
+		const edge = new THREE.Mesh(new THREE.BoxGeometry(w, KERB_HEIGHT_M, d), kerbMaterial);
+		edge.position.set(x, KERB_HEIGHT_M / 2, z);
 		ground.add(edge);
 	}
 	return ground;

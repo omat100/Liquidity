@@ -109,6 +109,15 @@ export function gateSide(tile: string): 'n' | 's' | 'e' | 'w' | null {
 	return null;
 }
 
+/** The fence tile nearest to a spot, which may also be in the middle of the park or outside it. */
+export function fenceTile(x: number, z: number): string {
+	const clamp = (value: number) => Math.max(0, Math.min(LAST_TILE, Math.floor(value / TILE_M)));
+	const nearest = Math.min(x, PARK_SIZE_M - x, z, PARK_SIZE_M - z);
+	if (nearest === z) return `${clamp(x)},0`;
+	if (nearest === PARK_SIZE_M - z) return `${clamp(x)},${LAST_TILE}`;
+	return `${nearest === x ? 0 : LAST_TILE},${clamp(z)}`;
+}
+
 /** Where visitors come in and go out at a gate, just inside the fence. */
 function gatePoint(tile: string): { x: number; z: number } {
 	const [cx, cz] = tile.split(',').map(Number);
@@ -141,14 +150,17 @@ function loadPark(): SavedPark {
 		if (!raw) return emptyPark();
 		const saved = JSON.parse(raw) as SavedPark;
 		if (!Array.isArray(saved.items) || !Number.isFinite(saved.coins)) return emptyPark();
+		// gates used to stand anywhere as items, now they are fence tiles: pay those back
+		const isOldGate = (item: ParkItem) => !!getGameItem(item.key)?.tile;
+		const refund = saved.items.filter(isOldGate).reduce((sum, item) => sum + (item.spent || 0), 0);
 		return {
 			items: saved.items.filter(
-				(item) => getGameItem(item.key) && Number.isFinite(item.x) && Number.isFinite(item.z)
+				(item) => getGameItem(item.key) && !isOldGate(item) && Number.isFinite(item.x) && Number.isFinite(item.z)
 			),
 			tiles: { ...saved.tiles, [GATE_TILE]: 'gate' },
 			zones: saved.zones ?? {},
 			stats: saved.stats ?? {},
-			coins: Math.max(0, saved.coins),
+			coins: Math.max(0, saved.coins) + refund,
 			mechanics: Math.max(0, Math.min(MECHANICS.max, Math.floor(saved.mechanics ?? 0) || 0))
 		};
 	} catch {
