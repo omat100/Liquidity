@@ -1100,9 +1100,9 @@ Restart Flask after changing it.
 
 ### Production notes
 
-- Terminate TLS at a reverse proxy and use `https://` / `wss://` URLs in `frontend/.env`.
-- Set `CORS_ORIGINS` to the production frontend origin.
+- [infra/README.md](infra/README.md) describes the AWS setup: CloudFront, S3, ECR, EC2 and deploys from GitHub Actions.
+- All backend images come from the root `Dockerfile`. The `rust` image contains the C++ engine, because Rust starts one per session inside its own container.
+- To run the same containers locally, build the frontend and run `docker compose up --build`, then open `http://localhost:8080`. For this, `frontend/.env` needs `VITE_AUTH_URL=http://localhost:8080`, `VITE_ROOM_URL=http://localhost:8080` and `VITE_WS_URL=ws://localhost:8080/engine`.
+- Use `https://` / `wss://` URLs in the production frontend build.
 - Use a strong, unique `JWT_SECRET_KEY` shared by Flask and Rust.
-- Bind the C++ engine to `127.0.0.1` when it should only be reached through Rust or a proxy.
-- Build the frontend with `npm run build` and serve the generated output through your deployment adapter.
-- Keep the C++ engine binary available at `ENGINE_BIN` on the Rust host.
+- Run one Rust server only. Rooms and engines live in its memory, so a restart ends them.

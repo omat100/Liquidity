@@ -1,0 +1,5 @@
+# copy to terraform.tfvars, which Git ignores
+region             = "ap-south-1"
+instance_id        = "i-0123456789abcdef0"
+alert_email        = "alerts@example.com"
+monthly_budget_usd = 15

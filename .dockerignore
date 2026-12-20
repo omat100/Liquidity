@@ -1,0 +1,13 @@
+# only what the Dockerfile copies
+*
+!core/CMakeLists.txt
+!core/src
+!server/Cargo.toml
+!server/Cargo.lock
+!server/src
+!backend
+!requirements.txt
+**/.env
+**/.env.*
+**/__pycache__
+**/*.pyc

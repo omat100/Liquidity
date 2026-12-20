@@ -1,0 +1,33 @@
+# Runs the whole app from source: build the frontend, then `docker compose up --build`.
+# Open http://localhost:8080. AWS uses docker-compose.prod.yml instead.
+name: markettwin-local
+
+services:
+  caddy:
+    image: caddy:2
+    ports:
+      - "127.0.0.1:8080:80"
+    environment:
+      ORIGIN_MODE: transition
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./frontend/build:/srv:ro
+    depends_on: [flask, rust, cpp]
+
+  flask:
+    build:
+      context: .
+      target: flask
+    env_file: .env
+
+  rust:
+    build:
+      context: .
+      target: rust
+    environment:
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?set it in .env}
+
+  cpp:
+    build:
+      context: .
+      target: cpp

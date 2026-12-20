@@ -1,0 +1,54 @@
+# ORIGIN_MODE picks one of two ways to run:
+#   locked      only requests coming through our CloudFront are answered
+#   transition  also answers on the old http address and serves the old frontend from /srv
+{
+	auto_https off
+	admin off
+}
+
+(backends) {
+	handle /api/* {
+		reverse_proxy flask:6051 {
+			header_up -X-Origin-Verify
+		}
+	}
+	@rooms path /sessions /sessions/*
+	handle @rooms {
+		reverse_proxy rust:7080 {
+			header_up -X-Origin-Verify
+		}
+	}
+	handle /engine {
+		reverse_proxy cpp:6050 {
+			header_up -X-Origin-Verify
+		}
+	}
+}
+
+(locked) {
+	route {
+		@direct not header X-Origin-Verify {$ORIGIN_SECRET}
+		respond @direct "Forbidden" 403
+		import backends
+		respond 404
+	}
+}
+
+(transition) {
+	route {
+		import backends
+		# the old frontend may open the engine on another path
+		@websocket {
+			header Connection *Upgrade*
+			header Upgrade websocket
+		}
+		reverse_proxy @websocket cpp:6050
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}
+
+:80 {
+	import {$ORIGIN_MODE}
+}

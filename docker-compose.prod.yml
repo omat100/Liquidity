@@ -1,0 +1,62 @@
+# The EC2 server runs this through infra/deploy.sh, which fills in every variable.
+# The project keeps the old name, so the first deploy replaces the old containers.
+name: liquidity
+
+x-service: &service
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+
+services:
+  caddy:
+    <<: *service
+    image: caddy:2
+    ports:
+      - "80:80"
+    environment:
+      ORIGIN_MODE: ${ORIGIN_MODE:?}
+      ORIGIN_SECRET: ${ORIGIN_SECRET:?}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${SITE_DIR:?}:/srv:ro
+    depends_on: [flask, rust, cpp]
+    logging:
+      driver: awslogs
+      options:
+        awslogs-region: ${AWS_REGION:?}
+        awslogs-group: /markettwin/caddy
+
+  flask:
+    <<: *service
+    image: ${REGISTRY:?}/markettwin/flask:${TAG:?}
+    environment:
+      DB_URI: ${DB_URI:?}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?}
+      EXECUTION_BACKEND: aws
+    logging:
+      driver: awslogs
+      options:
+        awslogs-region: ${AWS_REGION:?}
+        awslogs-group: /markettwin/flask
+
+  rust:
+    <<: *service
+    image: ${REGISTRY:?}/markettwin/rust:${TAG:?}
+    init: true
+    environment:
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?}
+    logging:
+      driver: awslogs
+      options:
+        awslogs-region: ${AWS_REGION:?}
+        awslogs-group: /markettwin/rust
+
+  cpp:
+    <<: *service
+    image: ${REGISTRY:?}/markettwin/cpp:${TAG:?}
+    init: true
+    logging:
+      driver: awslogs
+      options:
+        awslogs-region: ${AWS_REGION:?}
+        awslogs-group: /markettwin/cpp

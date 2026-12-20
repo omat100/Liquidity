@@ -1,0 +1,106 @@
+name: Deploy
+
+# Stays off until the AWS_DEPLOY_ROLE_ARN variable is set, see infra/README.md.
+on:
+  push:
+    branches: [infrastructure]
+    paths-ignore: ['**.md']
+
+# never two at once, and never stop one halfway
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: vars.AWS_DEPLOY_ROLE_ARN != ''
+    uses: ./.github/workflows/ci.yml
+
+  images:
+    needs: test
+    runs-on: ubuntu-24.04-arm # the EC2 server is ARM too
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      matrix:
+        target: [cpp, rust, flask]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - uses: aws-actions/amazon-ecr-login@v2
+        id: ecr
+      - id: existing
+        name: Look for an image from an earlier try
+        env:
+          REPOSITORY: markettwin/${{ matrix.target }}
+        run: |
+          if aws ecr describe-images --repository-name "$REPOSITORY" --image-ids "imageTag=$GITHUB_SHA" >/dev/null 2>&1; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: docker/setup-buildx-action@v4
+        if: steps.existing.outputs.found != 'true'
+      - uses: docker/build-push-action@v7
+        if: steps.existing.outputs.found != 'true'
+        with:
+          context: .
+          target: ${{ matrix.target }}
+          build-args: BUILD_JOBS=4
+          push: true
+          provenance: false
+          tags: ${{ steps.ecr.outputs.registry }}/markettwin/${{ matrix.target }}:${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.target }}
+          cache-to: type=gha,scope=${{ matrix.target }},mode=max
+
+  deploy:
+    needs: images
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      # built before anything goes live, so a broken build changes nothing
+      - name: Build the frontend
+        working-directory: frontend
+        env:
+          VITE_AUTH_URL: https://${{ vars.CLOUDFRONT_DOMAIN }}
+          VITE_ROOM_URL: https://${{ vars.CLOUDFRONT_DOMAIN }}
+          VITE_WS_URL: wss://${{ vars.CLOUDFRONT_DOMAIN }}/engine
+          VITE_EXECUTION_ENV: aws
+        run: npm ci && npm run build
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - uses: aws-actions/amazon-ecr-login@v2
+        id: ecr
+      - name: Update the server
+        env:
+          INSTANCE_ID: ${{ vars.INSTANCE_ID }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+        run: infra/send-release.sh "$GITHUB_SHA"
+      - name: Upload the frontend
+        env:
+          SITE: s3://${{ vars.SITE_BUCKET }}
+          CLOUDFRONT_ID: ${{ vars.CLOUDFRONT_ID }}
+        # Old files stay, pages that are still open need them. index.html goes last.
+        run: |
+          aws s3 sync frontend/build/_app/immutable "$SITE/_app/immutable" --only-show-errors \
+            --cache-control "public,max-age=31536000,immutable"
+          aws s3 sync frontend/build "$SITE" --only-show-errors \
+            --exclude "_app/immutable/*" --exclude index.html --cache-control "public,max-age=3600"
+          aws s3 cp frontend/build/index.html "$SITE/index.html" --only-show-errors --cache-control no-cache
+          aws cloudfront create-invalidation --distribution-id "$CLOUDFRONT_ID" --paths "/*" >/dev/null

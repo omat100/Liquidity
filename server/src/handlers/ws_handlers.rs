@@ -62,8 +62,15 @@ async fn run_socket(
         state.broadcast(session_id, online("member.online"));
     }
 
+    let mut keepalive = tokio::time::interval(super::KEEPALIVE);
     loop {
         tokio::select! {
+            // an idle connection gets closed on the way through CloudFront
+            _ = keepalive.tick() => {
+                if sender.send(Message::Ping(Default::default())).await.is_err() {
+                    break;
+                }
+            }
             message = room.recv() => match message {
                 Ok(text) => {
                     // a kicked player gets disconnected
