@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { multiplayer, type Member, type Role } from '#lib/api/multiplayer.svelte.js';
+	import { copyText } from '#lib/utils/browser.js';
 
 	let { onclose }: { onclose: () => void } = $props();
 
@@ -19,13 +20,12 @@
 	}
 
 	async function copy(what: 'link' | 'code') {
-		try {
-			await navigator.clipboard.writeText(what === 'link' ? multiplayer.inviteLink : (multiplayer.sessionId ?? ''));
+		if (await copyText(what === 'link' ? multiplayer.inviteLink : (multiplayer.sessionId ?? ''))) {
 			copied = what;
 			setTimeout(() => (copied = null), 1500);
-		} catch {
-			// no clipboard here: the code is already on screen, so show the link too
-			if (what === 'link') showLink = true;
+		} else if (what === 'link') {
+			// couldn't copy: the code is already on screen, so show the link too
+			showLink = true;
 		}
 	}
 

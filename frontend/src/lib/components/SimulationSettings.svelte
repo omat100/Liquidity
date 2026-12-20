@@ -2,6 +2,7 @@
 	import { fairStore } from '#lib/stores/fairStore.svelte.js';
 	import { onDestroy } from 'svelte';
 	import type { AreaKind } from '#lib/stores/fairStore.svelte.js';
+	import { newId } from '#lib/utils/browser.js';
 	type Area = { id: string; x: number; z: number; widthM: number; lengthM: number; kind: AreaKind };
 	const KINDS: Record<AreaKind, { label: string; fill: string; stroke: string }> = {
 		free: { label: 'Free', fill: '#38a992', stroke: '#087967' },
@@ -44,7 +45,7 @@
 		if (!validVenue || ![x,z,w,l].every(Number.isFinite) || x < 0 || z < 0 || w <= 0 || l <= 0 || x+w > width || z+l > length) {
 			error = 'Use positive dimensions that fit inside the venue.'; return;
 		}
-		const area = { id: selected ?? crypto.randomUUID(), x, z, widthM: w, lengthM: l, kind };
+		const area = { id: selected ?? newId(), x, z, widthM: w, lengthM: l, kind };
 		areas = selected ? areas.map(a => a.id === selected ? area : a) : [...areas, area];
 		clearSelection();
 	}

@@ -1,5 +1,6 @@
 import { simulationAdapter } from '#lib/api/simAdapter.js';
 import { gameStore, type SharedPark } from '#lib/stores/gameStore.svelte.js';
+import { newId } from '#lib/utils/browser.js';
 
 /** Flask logs players in, the Rust server holds shared parks. */
 const AUTH_URL = (import.meta.env.VITE_AUTH_URL ?? 'http://localhost:6051').replace(/\/+$/, '');
@@ -306,7 +307,7 @@ class Multiplayer {
 		}
 		this.chatSocket.send(JSON.stringify({ message }));
 		this.chatError = null;
-		this.addChat({ id: crypto.randomUUID(), sender_member_id: this.memberId, message, timestamp: Date.now() });
+		this.addChat({ id: newId(), sender_member_id: this.memberId, message, timestamp: Date.now() });
 		return true;
 	}
 
