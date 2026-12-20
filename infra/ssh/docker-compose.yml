@@ -1,0 +1,54 @@
+# Runs on the EC2 server without any other AWS service, started by switch.sh.
+# The project keeps the old name, so it takes the place of ~/Liquidity's containers.
+name: liquidity
+
+x-service: &service
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "3"
+
+services:
+  caddy:
+    <<: *service
+    image: caddy:2
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      SERVER_IP: ${SERVER_IP:?}
+      ACME_CA: ${ACME_CA:?}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./site:/srv:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [flask, rust, cpp]
+
+  flask:
+    <<: *service
+    image: markettwin/flask:${TAG:?}
+    environment:
+      DB_URI: ${DB_URI:?}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?}
+      EXECUTION_BACKEND: aws
+
+  rust:
+    <<: *service
+    image: markettwin/rust:${TAG:?}
+    init: true
+    environment:
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?}
+
+  cpp:
+    <<: *service
+    image: markettwin/cpp:${TAG:?}
+    init: true
+
+volumes:
+  caddy_data:
+  caddy_config:

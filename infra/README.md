@@ -21,6 +21,31 @@ Push to `infrastructure` ──> GitHub Actions ──> ECR images, EC2 update, 
 
 Rust keeps rooms and engines in its own memory, so there can only be one server. **Every deploy or restart ends the rooms that are open.**
 
+## With only the SSH key
+
+This is what runs today. The `.pem` key opens the server and nothing else in AWS, so there is no CloudFront, S3, ECR, alarm or automatic deploy. HTTPS comes from Caddy, with a free certificate for the server's IP address.
+
+Push to `infrastructure`, wait for the **Server images** workflow if the backend changed, then run:
+
+```bash
+infra/ssh/deploy.sh 3.6.189.106 ~/Downloads/liquidity.pem
+```
+
+This ends open rooms. If the new version doesn't answer, the server goes back to the one before. To go back by hand, on the server:
+
+```bash
+bash ~/markettwin/releases/<commit>/switch.sh <commit>    # an earlier release
+cd ~/Liquidity && docker compose up -d --no-build         # the setup before all this
+```
+
+- The secrets stay in `~/Liquidity/.env` on the server. Don't delete that folder.
+- Never commit the key or add it to GitHub.
+- Ports 80 and 443 have to stay open, also for renewing the certificate. It lasts about 6 days.
+- The address has to be an Elastic IP, or it changes when the server is stopped.
+- Browsers save parks per address, so parks saved on `http://` don't show up on `https://`.
+
+The rest of this page needs an administrator of the AWS account. Run steps 1 to 8 to move to the full setup.
+
 ## Set up once
 
 You need Terraform 1.11 or newer and the AWS CLI, logged in as someone who may create these resources. Run everything from `infra/` in Bash.
@@ -125,7 +150,7 @@ Push to `infrastructure` and watch the Actions tab. Then open the `site_url` out
 - chat, also after the chat has been quiet for 15 minutes
 - both copy buttons
 
-The old `http://` address still works at this point, with the old frontend.
+The old `http://` address still works at this point, with the frontend in `~/Liquidity/frontend/build`. The `https://` address of the SSH setup stops here: CloudFront takes over HTTPS.
 
 ### 8. Close the old address
 

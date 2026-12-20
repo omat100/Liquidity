@@ -1,8 +1,8 @@
 import { simulationAdapter } from '#lib/api/simAdapter.js';
 import { gameStore, type SharedPark } from '#lib/stores/gameStore.svelte.js';
-import { newId } from '#lib/utils/browser.js';
+import { newId, webSocketUrl } from '#lib/utils/browser.js';
 
-/** Flask logs players in, the Rust server holds shared parks. */
+/** Flask logs players in, the Rust server holds shared parks. Empty means the server this page came from. */
 const AUTH_URL = (import.meta.env.VITE_AUTH_URL ?? 'http://localhost:6051').replace(/\/+$/, '');
 const ROOM_URL = (import.meta.env.VITE_ROOM_URL ?? 'http://localhost:7080').replace(/\/+$/, '');
 const TOKEN_KEY = 'markettwin-token';
@@ -249,7 +249,7 @@ class Multiplayer {
 		this.memberId = me.member_id;
 		localStorage.setItem(SESSION_KEY, JSON.stringify({ id }));
 		simulationAdapter.useServer(
-			`${ROOM_URL.replace(/^http/, 'ws')}/sessions/${id}/ws?token=${encodeURIComponent(this.login!.token)}`
+			webSocketUrl(`${ROOM_URL}/sessions/${id}/ws?token=${encodeURIComponent(this.login!.token)}`)
 		);
 		this.share();
 		this.openChat(id);
@@ -260,7 +260,7 @@ class Multiplayer {
 	/** Opens the park's chat, the server only sends us other players' messages. */
 	private openChat(id: string, retry = true) {
 		const socket = new WebSocket(
-			`${ROOM_URL.replace(/^http/, 'ws')}/sessions/${id}/chat?token=${encodeURIComponent(this.login!.token)}`
+			webSocketUrl(`${ROOM_URL}/sessions/${id}/chat?token=${encodeURIComponent(this.login!.token)}`)
 		);
 		this.chatSocket = socket;
 		socket.onmessage = (event) => {

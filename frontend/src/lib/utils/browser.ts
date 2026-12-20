@@ -40,3 +40,9 @@ export async function copyText(text: string): Promise<boolean> {
 		if (focused instanceof HTMLElement) focused.focus();
 	}
 }
+
+/** The WebSocket address for an http(s) or ws(s) one. A path like `/engine` means the server this page came from. */
+export function webSocketUrl(address: string): string {
+	const url = typeof location === 'undefined' ? address : new URL(address, location.href).href;
+	return url.replace(/^http/, 'ws');
+}

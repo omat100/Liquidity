@@ -8,8 +8,9 @@ import type {
 } from '#lib/types/fair.js';
 import { getBuildingFootprint } from '#lib/utils/units.js';
 import { getGameItem } from '#lib/data/gameCatalog.js';
+import { webSocketUrl } from '#lib/utils/browser.js';
 
-const ENGINE_URL = (import.meta.env.VITE_WS_URL ?? 'ws://localhost:6050').replace(/\/+$/, '');
+const ENGINE_URL = webSocketUrl(import.meta.env.VITE_WS_URL ?? 'ws://localhost:6050').replace(/\/+$/, '');
 /** The engine, or a shared park's room on the Rust server. */
 let WS_URL = ENGINE_URL;
 /** Players in a room get each other's replies too, so request ids must not clash. */

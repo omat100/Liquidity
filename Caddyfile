@@ -37,7 +37,13 @@
 (transition) {
 	route {
 		import backends
-		# the old frontend may open the engine on another path
+		# paths of the old frontend, its engine is on /ws
+		handle_path /flask/* {
+			reverse_proxy flask:6051
+		}
+		handle_path /rust/* {
+			reverse_proxy rust:7080
+		}
 		@websocket {
 			header Connection *Upgrade*
 			header Upgrade websocket

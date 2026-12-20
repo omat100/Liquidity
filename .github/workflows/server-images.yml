@@ -1,0 +1,40 @@
+name: Server images
+
+# Builds the backend images for infra/ssh/deploy.sh. Needs no AWS access.
+on:
+  push:
+    branches: [infrastructure]
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - requirements.txt
+      - core/**
+      - server/**
+      - backend/**
+      - .github/workflows/server-images.yml
+
+permissions:
+  contents: read
+
+jobs:
+  images:
+    runs-on: ubuntu-24.04-arm # the EC2 server is ARM too
+    steps:
+      - uses: actions/checkout@v7
+      - id: images
+        run: echo "id=$(infra/ssh/images-id.sh HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Build
+        env:
+          ID: ${{ steps.images.outputs.id }}
+        run: |
+          for target in cpp rust flask; do
+            docker build --build-arg BUILD_JOBS=4 --target "$target" --tag "markettwin/$target:$ID" .
+          done
+          docker save "markettwin/cpp:$ID" "markettwin/rust:$ID" "markettwin/flask:$ID" | gzip > images.tar.gz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: images-${{ steps.images.outputs.id }}
+          path: images.tar.gz
+          compression-level: 0
+          retention-days: 14
+          overwrite: true

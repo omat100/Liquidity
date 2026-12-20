@@ -1,0 +1,55 @@
+{
+	admin off
+	# http keeps working next to https
+	auto_https disable_redirects
+	# browsers don't name the site when the address is an IP
+	default_sni {$SERVER_IP}
+}
+
+(site) {
+	handle /api/* {
+		reverse_proxy flask:6051
+	}
+	@rooms path /sessions /sessions/*
+	handle @rooms {
+		reverse_proxy rust:7080
+	}
+	handle /engine {
+		reverse_proxy cpp:6050
+	}
+
+	# paths of the frontend before this one, for tabs that are still open
+	handle_path /flask/* {
+		reverse_proxy flask:6051
+	}
+	handle_path /rust/* {
+		reverse_proxy rust:7080
+	}
+	handle /ws* {
+		reverse_proxy cpp:6050
+	}
+
+	handle {
+		root * /srv
+		@page path / /index.html
+		header @page Cache-Control no-cache
+		header /_app/immutable/* Cache-Control "public, max-age=31536000, immutable"
+		try_files {path} /index.html
+		file_server
+	}
+}
+
+:80 {
+	import site
+}
+
+# certificates for an IP address last about 6 days, Caddy renews them
+https://{$SERVER_IP} {
+	tls {
+		issuer acme {
+			dir {$ACME_CA}
+			profile shortlived
+		}
+	}
+	import site
+}
